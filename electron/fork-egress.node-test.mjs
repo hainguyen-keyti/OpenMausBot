@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { blockingFetch, installEgressBlock, isBlockedUrl } from "./fork-egress.mjs";
+import { blockingFetch, holdOffTheGrid, installEgressBlock, isBlockedUrl } from "./fork-egress.mjs";
 
 const BLOCKED = [
   "https://us.i.posthog.com/e/",
@@ -99,7 +99,7 @@ test("the desktop starts its updater with updates off", () => {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const calls = main.split("\n").filter((line) => /\bstartUpdater\(/.test(line) && !line.startsWith("import"));
   assert.equal(calls.length, 1);
-  assert.match(calls[0], /\}\), \{ updates: false \}\);\r?$/);
+  assert.match(calls[0], /\}\), desktopPrefs, \{ updates: false \}\);/);
 });
 
 test("the session block cancels exactly the denylisted requests", () => {
@@ -113,4 +113,20 @@ test("the session block cancels exactly the denylisted requests", () => {
   };
   assert.deepEqual(answer("https://www.google.com/s2/favicons?domain=a.com"), { cancel: true });
   assert.deepEqual(answer("https://api.anthropic.com/v1/messages"), { cancel: false });
+});
+
+test("upstream's newer domains are blocked: connected apps, cloud homes and published pages", () => {
+  for (const url of ["https://mcp.mausbot.com/register", "https://mausbot.com/funding.json", "https://ada.mausbot.cloud/api/config", "https://abc.mausbot.page/", "wss://relay1.openmausbot.com/"]) {
+    assert.equal(isBlockedUrl(url), true, url);
+  }
+  assert.equal(isBlockedUrl("https://notmausbot.com/"), false);
+});
+
+test("off the grid is held on unless the environment already chose", () => {
+  const env = {};
+  holdOffTheGrid(env);
+  assert.deepEqual(env, { OMB_OFF_THE_GRID: "1", OMB_TELEMETRY: "0", OMB_DAILY_CHECKIN: "0" });
+  const chosen = { OMB_OFF_THE_GRID: "0" };
+  holdOffTheGrid(chosen);
+  assert.equal(chosen.OMB_OFF_THE_GRID, "0");
 });

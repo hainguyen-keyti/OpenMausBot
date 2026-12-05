@@ -13,6 +13,8 @@ export interface BurstRecord {
   threadId: string;
   cardMessageId?: string;
   phase: BurstPhase;
+  /** Times a restart cut its merge turn off. */
+  mergeRestarts?: number;
   task: string;
   instructions: string;
   model: ModelSelection;
@@ -33,6 +35,8 @@ export interface BurstChild {
   status: BurstChildStatus;
   threadId?: string;
   attempts: number;
+  /** Times a restart cut this part off while it ran. */
+  restarts?: number;
   result?: string;
   error?: string;
 }
@@ -72,7 +76,13 @@ export function openBurstStore(dataDir: string) {
     chmodSync(file, 0o600);
   }
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA journal_mode = WAL");
+  if (file !== ":memory:") {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec("PRAGMA synchronous = NORMAL");
+    db.exec("PRAGMA journal_size_limit = 67108864");
+    db.exec("PRAGMA temp_store = MEMORY");
+  }
   db.exec(SCHEMA);
   const rows = {
     insertBurst: db.prepare("INSERT INTO bursts (id, json, phase, created_at) VALUES (?, ?, ?, ?)"),
@@ -164,7 +174,7 @@ export function openBurstStore(dataDir: string) {
     active(): BurstRecord[] {
       return rows.activeBursts.all().map(parseBurst);
     },
-    update(id: string, patch: Partial<Pick<BurstRecord, "phase" | "cardMessageId">>): BurstRecord | undefined {
+    update(id: string, patch: Partial<Pick<BurstRecord, "phase" | "cardMessageId" | "mergeRestarts">>): BurstRecord | undefined {
       return transaction(() => {
         const burst = getBurst(id);
         if (!burst) return undefined;
@@ -216,8 +226,12 @@ export function openBurstStore(dataDir: string) {
     requeue(burstId: string, seq: number): BurstChild | undefined {
       return move(burstId, seq, "queued");
     },
-    requeueRunning(burstId: string): BurstChild[] {
-      return moveAll(burstId, "running", "queued");
+    /** Running children go back in line, each counted as cut off once more; one cut off more than `maxRestarts` times fails
+     * with `stopped` instead. */
+    requeueRunning(burstId: string, maxRestarts = Infinity, stopped = ""): BurstChild[] {
+      const requeued = moveAll(burstId, "running", "queued", (child) => { child.restarts = (child.restarts ?? 0) + 1; });
+      for (const child of requeued) if (child.restarts! > maxRestarts) move(burstId, child.seq, "failed", (failed) => { failed.error = stopped; });
+      return requeued.filter((child) => child.restarts! <= maxRestarts);
     },
     /** Failed children go back in line, with their reason cleared. */
     requeueFailed(burstId: string): BurstChild[] {

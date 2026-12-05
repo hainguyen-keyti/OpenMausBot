@@ -30,7 +30,7 @@ interface Fixture {
   restart: () => Promise<void>;
 }
 
-async function withLimitFixture(setup: { recovery?: unknown; secondClaude?: boolean; codex?: false; signedOut?: boolean; claudeEnv?: Record<string, string> }, check: (fixture: Fixture) => Promise<void>) {
+async function withLimitFixture(setup: { recovery?: unknown; features?: Record<string, boolean>; secondClaude?: boolean; codex?: false; signedOut?: boolean; claudeEnv?: Record<string, string> }, check: (fixture: Fixture) => Promise<void>) {
   const fixture = await launchVerificationServer({});
   const { dataDir, url, logPath } = fixture.info;
   const limitedFile = join(dataDir, "claude-limited.json");
@@ -63,6 +63,7 @@ async function withLimitFixture(setup: { recovery?: unknown; secondClaude?: bool
     if (setup.codex !== false) config.instances.codex = { driver: "codex", config: { cli: fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url)) } };
     if (setup.secondClaude) config.instances.claudeWork = { ...config.instances.claude, displayName: "Second Claude sign-in" };
     if (setup.recovery) config.automaticRecovery = setup.recovery;
+    if (setup.features) config.features = { ...config.features, ...setup.features };
     writeFileSync(configPath, JSON.stringify(config));
     // No engine reports usage here: what the server knows of the limit comes from the refusal itself.
     writeFileSync(usageFile, JSON.stringify({ providers: [] }));
@@ -147,6 +148,53 @@ it("with no other AI to carry on, the stopped turn's Continue sets up a run that
     const after = await messagesOf(api, threadId);
     expect(after.findLast((message) => message.role === "bot" && message.kind === "text")).toMatchObject({ text: "hello from fake claude" });
     evidence.push({ stopped, routine, run, after });
+  });
+}, 120_000);
+
+it("with Continue by itself on, the stopped turn sets up its own run and finishes once the limit resets", async () => {
+  await withLimitFixture({ codex: false, features: { continueAfterLimit: true } }, async ({ api, control, limit, lift, claudePrompts, evidence }) => {
+    const { bot } = await control("new-bot", "--name", "Scout");
+    const threadId = bot.activeTaskId;
+    // The window starts once the conversation is ready, so the fixture's own setup never uses it up.
+    limit(Math.floor(Date.now() / 1000) + 15);
+    await control("send", "--bot", bot.id, "--task", threadId, "--text", "Write the quarterly report");
+    expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("failed");
+    await expect.poll(async () => (await api("GET", "/api/routines")).routines.filter((routine: any) => routine.sourceThreadId === threadId).length, { timeout: 10_000 }).toBe(1);
+    const { routines } = await api("GET", "/api/routines");
+    const routine = routines.find((candidate: any) => candidate.sourceThreadId === threadId);
+    expect(routine).toMatchObject({ enabled: true, schedule: { type: "limit_reset", engine: "claude", repeat: "once" } });
+    expect(claudePrompts()).toHaveLength(1);
+
+    lift();
+    await expect.poll(async () => (await api("GET", "/api/routines")).runs.find((run: any) => run.routineId === routine.id)?.status, { timeout: 40_000 }).toBe("completed");
+    expect(claudePrompts()).toHaveLength(2);
+    evidence.push({ routine });
+  });
+}, 120_000);
+
+it("with Continue by itself on and a backup that may not take over (another sign-in of the same Claude), the refused turn still sets up its run", async () => {
+  await withLimitFixture({ recovery: { enabled: true, backup: { instanceId: "claudeWork", model: "claude-sonnet-5" } }, secondClaude: true, codex: false,
+    features: { continueAfterLimit: true } }, async ({ api, control, limit }) => {
+    const { bot } = await control("new-bot", "--name", "One account");
+    const threadId = bot.activeTaskId;
+    limit(Math.floor(Date.now() / 1000) + 600);
+    await control("send", "--bot", bot.id, "--task", threadId, "--text", "Summarize the inbox");
+    expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("failed");
+    expect(recoveryLines(await messagesOf(api, threadId))).toEqual([]);
+    await expect.poll(async () => (await api("GET", "/api/routines")).routines.filter((routine: any) => routine.sourceThreadId === threadId)
+      .map((routine: any) => routine.schedule), { timeout: 10_000 }).toEqual([expect.objectContaining({ type: "limit_reset", engine: "claude", repeat: "once" })]);
+  });
+}, 120_000);
+
+it("with Continue by itself on and a backup carrying on, no run is set up for the reset", async () => {
+  await withLimitFixture({ recovery: { enabled: true, backup: codex }, features: { continueAfterLimit: true } }, async ({ api, control, limit }) => {
+    limit(Math.floor(Date.now() / 1000) + 25);
+    const { bot } = await control("new-bot", "--name", "Planner");
+    const threadId = bot.activeTaskId;
+    await control("send", "--bot", bot.id, "--task", threadId, "--text", "Draft the launch plan");
+    expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("settled");
+    expect((await messagesOf(api, threadId)).findLast((message) => message.role === "bot" && message.kind === "text")).toMatchObject({ text: "done from fake codex" });
+    expect((await api("GET", "/api/routines")).routines.filter((routine: any) => routine.sourceThreadId === threadId)).toEqual([]);
   });
 }, 120_000);
 
@@ -259,7 +307,7 @@ it("a turn that works on the engine afterwards ends a refusal's hold long before
   });
 }, 120_000);
 
-it("with nothing set up for it, carries the person's request on with another AI they have, says so once, and goes back after the reset", async () => {
+it("with another AI set up but no backup chosen, the bot waits for the reset: one notice, nothing sent to that AI, back to work once it resets", async () => {
   await withLimitFixture({}, async ({ api, control, limit, lift, claudePrompts, evidence }) => {
     const resetsAt = Math.floor(Date.now() / 1000) + 25;
     limit(resetsAt);
@@ -267,38 +315,30 @@ it("with nothing set up for it, carries the person's request on with another AI 
     const threadId = bot.activeTaskId;
     const claudeModel = (await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === bot.id).modelSelection;
     await control("send", "--bot", bot.id, "--task", threadId, "--text", "Draft the launch plan");
-    const reply = async (id: string) => (await messagesOf(api, id)).findLast((message) => message.role === "bot" && message.kind === "text")?.text;
-    await expect.poll(() => reply(threadId), { timeout: 40_000 }).toBe("done from fake codex");
+    expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("failed");
     const first = await messagesOf(api, threadId);
-    expect(first.map((message) => message.tool?.name)).toContain("notice: continuing on Codex after hitting the usage limit");
+    expect(recoveryLines(first)).toEqual([]);
+    expect(first.filter((message) => message.role === "user")).toHaveLength(1);
     const task = async (id: string) => (await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === bot.id).tasks.find((entry: any) => entry.threadId === id);
-    expect((await task(threadId)).modelSelection).toEqual(codex);
+    expect((await task(threadId)).modelSelection ?? claudeModel).toEqual(claudeModel);
     const notified = async () => (await api("GET", "/api/notifications")).notifications as any[];
     await expect.poll(async () => (await notified()).filter((entry) => entry.kind === "notice").length, { timeout: 10_000 }).toBe(1);
-    expect((await notified()).find((entry) => entry.kind === "notice").body).toMatch(/^Verification fixture reached its limit until .+, so Kai is using Codex meanwhile\.$/);
-    expect((await notified()).filter((entry) => entry.kind === "incident" || entry.kind === "turn-failed"), "one notice, never an incident").toEqual([]);
-
-    // Known to be refusing: another conversation goes to Codex without spending a refused turn on Claude, and no new notice.
-    const { task: other } = await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Another thing" });
-    await control("send", "--bot", bot.id, "--task", other.threadId, "--text", "And the budget");
-    expect((await control("wait", "--bot", bot.id, "--task", other.threadId, "--timeout", "30")).status).toBe("settled");
-    expect(recoveryLines(await messagesOf(api, other.threadId))).toEqual([expect.stringMatching(/so Codex took over\.$/)]);
-    expect(claudePrompts()).toHaveLength(1);
-    expect((await notified()).filter((entry) => entry.kind === "notice")).toHaveLength(1);
+    expect((await notified()).find((entry) => entry.kind === "notice").body).toMatch(/^Verification fixture reached its limit until .+, so Kai waits until then: no backup you chose can take over\.$/);
 
     lift();
     await expect.poll(() => Date.now() > resetsAt * 1000 + 500, { timeout: 40_000, interval: 500 }).toBe(true);
     await control("send", "--bot", bot.id, "--task", threadId, "--text", "Now polish it");
     expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("settled");
-    expect((await task(threadId)).modelSelection).toEqual(claudeModel);
-    expect(recoveryLines(await messagesOf(api, threadId))).toContain("recovery: Verification fixture's limit has reset, so this conversation is back on Verification fixture.");
-    expect(await reply(threadId)).toBe("hello from fake claude");
+    const reply = (await messagesOf(api, threadId)).findLast((message) => message.role === "bot" && message.kind === "text")?.text;
+    expect(reply).toBe("hello from fake claude");
+    expect(claudePrompts()).toHaveLength(2);
+    expect((await notified()).filter((entry) => entry.kind === "notice"), "the person heard it once").toHaveLength(1);
     evidence.push({ first, notices: await notified() });
   });
 }, 150_000);
 
 it("after a restart, a new conversation still starts on the AI that carries on, and the limited Claude is not asked again", async () => {
-  await withLimitFixture({}, async ({ api, control, limit, claudePrompts, restart, evidence }) => {
+  await withLimitFixture({ recovery: { enabled: true, backup: codex } }, async ({ api, control, limit, claudePrompts, restart, evidence }) => {
     limit(Math.floor(Date.now() / 1000) + 11 * 86_400);
     const { bot } = await control("new-bot", "--name", "Kai");
     const threadId = bot.activeTaskId;

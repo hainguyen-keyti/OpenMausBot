@@ -6,6 +6,7 @@ import type { Bot, InstanceInfo } from "@/state/store";
 
 const instances = vi.hoisted(() => [] as InstanceInfo[]);
 const recovery = vi.hoisted(() => ({ enabled: true }));
+vi.mock("@/state/store-select", async (importOriginal) => (await import("@/testing/plain-store-select")).plainStoreSelect(await importOriginal()));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: { ...original.initialState, instances, config: { automaticRecovery: recovery } }, dispatch: vi.fn() }) };
@@ -133,5 +134,14 @@ describe("the bot's model in Bot settings", () => {
 
   it("leaves the hint out while a bot is still being made", () => {
     expect(render(true)).not.toContain(hint);
+  });
+
+  it("says which model new threads start on when the last thread pick differs from the bot's", () => {
+    const picked = { ...bot(undefined), newThreadModel: { instanceId: "codex", model: "gpt-b" } } as Bot;
+    const show = (draft: boolean, shown: Bot) => renderToStaticMarkup(createElement(BotEditorContext.Provider, { value: { request: vi.fn() as never, draft } },
+      createElement(ModelSection, { bot: shown })));
+    expect(show(false, picked)).toContain("New threads start on Codex GPT-B, the model last picked in a thread. Picking a model here changes that too.");
+    expect(show(false, bot(undefined))).not.toContain("data-new-thread-model");
+    expect(show(true, picked)).not.toContain("data-new-thread-model");
   });
 });

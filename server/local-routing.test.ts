@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { shouldMountLocalComputer } from "./local-routing.ts";
+import { localComputerAllowed, newBotWorksOn, shouldMountLocalComputer } from "./local-routing.ts";
 
 describe("local computer routing", () => {
+  it("lets an engine without approval requests control this computer only at Full access", () => {
+    expect(localComputerAllowed("full-access", "full")).toBe(true);
+    expect(localComputerAllowed("full-access", "auto")).toBe(false);
+    expect(localComputerAllowed("full-access", "ask")).toBe(false);
+    expect(localComputerAllowed(true, "ask")).toBe(true);
+    expect(localComputerAllowed(false, "full")).toBe(false);
+    expect(localComputerAllowed(undefined, "full")).toBe(false);
+  });
+
   it("never lets Linux Auto fall back to the user's desktop", () => {
     expect(
       shouldMountLocalComputer({
@@ -80,5 +89,18 @@ describe("local computer routing", () => {
         providerSupportsLocal: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("where a new bot works when nothing names a place", () => {
+  it("is This computer on the desktop app on a Mac or a Windows PC, with a model that can use it", () => {
+    expect(newBotWorksOn({ desktopApp: true, platform: "win32", providerSupportsLocal: true })).toBe("local");
+    expect(newBotWorksOn({ desktopApp: true, platform: "darwin", providerSupportsLocal: true })).toBe("local");
+  });
+
+  it("stays Auto on a server or Cloud, on Linux, and for a model that can't use this computer", () => {
+    expect(newBotWorksOn({ desktopApp: false, platform: "win32", providerSupportsLocal: true })).toBeUndefined();
+    expect(newBotWorksOn({ desktopApp: true, platform: "linux", providerSupportsLocal: true })).toBeUndefined();
+    expect(newBotWorksOn({ desktopApp: true, platform: "darwin", providerSupportsLocal: false })).toBeUndefined();
   });
 });

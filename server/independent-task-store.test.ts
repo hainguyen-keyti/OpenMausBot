@@ -7,14 +7,34 @@ import { DATA_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { isProjectEmoji, Store, type BotRecord, type GroupRecord, type TaskPatch } from "./store.ts";
 import { ensureTaskWorkspace } from "./workspace.ts";
+import { readRegistry, writeRegistry } from "./testing/registry.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "default" });
-const savedBots = (): BotRecord[] => JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
-const savedGroups = (): GroupRecord[] => JSON.parse(readFileSync(join(DATA_DIR, "groups.json"), "utf8"));
+const savedBots = (): BotRecord[] => readRegistry(DATA_DIR).bots;
+const savedGroups = (): GroupRecord[] => readRegistry(DATA_DIR).rooms;
 
 describe("independent bot task state", () => {
   // The shared Vitest setup gives this file its own disposable home.
   beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
+
+  it("keeps a bot's room turns per room thread, so ending one leaves the others running", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({}, { seedMessages: false });
+    store.setActivity(bot.id, "working", "room-a");
+    store.setActivity(bot.id, "working", "room-b");
+    expect(store.roomActivities.busyThreads(bot.id).sort()).toEqual(["room-a", "room-b"]);
+    expect(store.busyForRoomThread(bot.id, "room-c")).toBe(false);
+    expect(store.busyForRoomThread(bot.id, "room-a")).toBe(true);
+    store.setActivity(bot.id, "idle", "room-a");
+    expect(bot).toMatchObject({ activity: "working", busy: true });
+    expect(store.roomActivities.of(bot.id, "room-a")).toEqual({ activity: "idle", busy: false });
+    store.setActivity(bot.id, "waiting-on-you", "room-b");
+    expect(store.roomActivities.of(bot.id, "room-b")).toEqual({ activity: "waiting-on-you", busy: true });
+    store.setActivity(bot.id, "idle", "room-b");
+    expect(bot).toMatchObject({ activity: "idle", busy: false });
+    store.setTaskActivity(bot.id, bot.threadId, "working");
+    expect(store.busyForRoomThread(bot.id, "room-c")).toBe(true);
+  });
 
   it("applies an explicit bot-wide approval mode without changing history or provider choices", () => {
     const store = new Store(selection);
@@ -146,7 +166,7 @@ describe("independent bot task state", () => {
     const hidden = saved.tasks!.find((task) => task.threadId === execution.threadId)!;
     hidden.unread = true;
     saved.unread = true;
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(raw));
+    writeRegistry(DATA_DIR, { bots: raw });
     const reloaded = new Store(selection);
     expect(reloaded.taskByThread(bot.id, execution.threadId)).toMatchObject({ routineRunId: "run-1", unread: false });
     expect(reloaded.bot(bot.id)?.unread).toBe(false);
@@ -424,7 +444,7 @@ describe("independent bot task state", () => {
     raw.rewound = true;
     raw.pinnedMessageId = "legacy-pin";
     raw.unread = true;
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(legacy));
+    writeRegistry(DATA_DIR, { bots: legacy });
     const migrated = new Store(selection);
     expect(migrated.tasks(bot.id)).toHaveLength(2);
     expect(migrated.projectBotForTask(bot.id, first)).toMatchObject({
@@ -566,7 +586,7 @@ describe("independent bot task state", () => {
     expect(store.patchProject(sibling.id, project.id, { name: "Wrong owner" })).toBeNull();
     const saved = savedBots();
     Object.assign(saved.find((entry) => entry.id === bot.id)!.projects![0], { modelSelection: { instanceId: "codex", model: "removed-folder-default" } });
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(saved));
+    writeRegistry(DATA_DIR, { bots: saved });
     const reloaded = new Store(selection);
     expect(reloaded.project(bot.id, project.id)).toEqual({ id: project.id, name: "General", emoji: "⭐" });
     expect(reloaded.taskByThread(bot.id, bot.threadId)?.modelSelection).toEqual({ instanceId: "codex", model: "existing-thread" });

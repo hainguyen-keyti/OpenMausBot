@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { z } from "zod";
 
 import { APPROVAL_MODES } from "../../shared/approval-mode.ts";
+import { timeBlocking } from "../perf/loop-stalls.ts";
 import { TERMINAL, type Assignment, type AssignmentEvent, type EventKind, type InboxItem, type Owner } from "./types.ts";
 
 const evidenceSchema = z.object({
@@ -53,6 +54,8 @@ const assignmentSchema = z.object({
   outcome: z.enum(["done", "needs_input", "cap_continued", "stalled", "interrupted", "budget", "provider_error", "denied",
     "expired", "stopped", "refused", "duplicate"]).optional(),
   outcomeDetail: z.string().optional(),
+  fault: z.enum(["process_start", "out_of_room", "disk_full", "tool_server", "signed_out", "bot_memory"]).optional(),
+  usageLimit: z.object({ resetsAt: z.number().optional(), engine: z.string().optional() }).optional(),
   level: z.enum(APPROVAL_MODES),
   levelSource: z.enum(["own", "chief", "engine_cap"]),
   executions: z.number().int().nonnegative(),
@@ -72,7 +75,7 @@ const assignmentSchema = z.object({
   decide: z.object({ default: z.string().optional() }).optional(),
   answer: z.string().optional(),
   answeredBy: z.discriminatedUnion("kind", [z.object({ kind: z.literal("bot"), botId: z.string().min(1) }), z.object({ kind: z.literal("default") })]).optional(),
-  budgets: z.object({ since: z.number(), requests: z.number(), executions: z.number(), wakes: z.number() }).optional(),
+  budgets: z.object({ since: z.number(), requests: z.number(), executions: z.number(), wakes: z.number(), total: z.number().optional(), failed: z.number().optional() }).optional(),
   // The schema strips any field it does not name: every optional Assignment field must be listed here.
   cards: z.array(z.string()).optional(),
   continuation: z.object({ note: z.string(), handoffPath: z.string().optional(), count: z.number().int().nonnegative() }).optional(),
@@ -93,6 +96,8 @@ export interface RuntimeStore {
   /** `openSince`: only rows not finished before that time. */
   all(filter?: { rootId?: string; nonTerminal?: boolean; ownerThreadId?: string; assignee?: { botId: string; threadId: string };
     assigneeThreadId?: string; roots?: boolean; openSince?: number }): Assignment[];
+  unreportedTerminalIds(): string[];
+  hasOtherRootInThreadSince(threadId: string, since: number, rootId: string): boolean;
   insert(a: Assignment, event: { kind: EventKind; detail?: string; at?: number }): void;
   update(a: Assignment, event?: { kind: EventKind; detail?: string; at?: number }): void;
   /** Nested calls join the outer transaction (a savepoint inside it). */
@@ -231,14 +236,21 @@ export function openRuntimeStore(path: string): RuntimeStore {
   }
   const db = new DatabaseSync(path);
   if (!memory) {
+    db.exec("PRAGMA busy_timeout = 5000");
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
+    db.exec("PRAGMA journal_size_limit = 67108864");
+    db.exec("PRAGMA temp_store = MEMORY");
   }
   db.exec(SCHEMA);
 
   const statements = {
     get: db.prepare("SELECT id, json FROM assignments WHERE id = ?"),
     children: db.prepare("SELECT id, json FROM assignments WHERE parent_id = ? ORDER BY created_at, rowid"),
+    unreportedTerminalIds: db.prepare(`SELECT id FROM assignments WHERE status IN (${terminalList})
+      AND json_type(json, '$.reportedAt') IS NULL ORDER BY created_at, rowid`),
+    hasOtherRootInThreadSince: db.prepare(`SELECT 1 FROM assignments
+      WHERE assignee_thread_id = ? AND created_at >= ? AND root_id <> ? LIMIT 1`),
     insert: db.prepare(`INSERT INTO assignments (id, root_id, parent_id, status, requester_thread_id, requester_run_id,
       assignee_bot_id, assignee_thread_id, created_at, finished_at, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     update: db.prepare(`UPDATE assignments SET root_id = ?, parent_id = ?, status = ?, requester_thread_id = ?,
@@ -323,7 +335,13 @@ export function openRuntimeStore(path: string): RuntimeStore {
       if (filter.roots) where.push("parent_id IS NULL");
       if (filter.openSince !== undefined) { where.push("(finished_at IS NULL OR finished_at >= ?)"); params.push(filter.openSince); }
       const sql = `SELECT id, json FROM assignments${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at, rowid`;
-      return (db.prepare(sql).all(...params) as Row[]).map(readAssignment);
+      return timeBlocking("runtimeReads", () => (db.prepare(sql).all(...params) as Row[]).map(readAssignment));
+    },
+    unreportedTerminalIds() {
+      return timeBlocking("runtimeReads", () => statements.unreportedTerminalIds.all().map(row => String(row.id)));
+    },
+    hasOtherRootInThreadSince(threadId, since, rootId) {
+      return timeBlocking("runtimeReads", () => statements.hasOtherRootInThreadSince.get(threadId, since, rootId) !== undefined);
     },
     insert(a, event) {
       transaction(() => {

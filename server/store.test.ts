@@ -19,11 +19,14 @@ import {
 import type { ModelSelection } from "./contracts.ts";
 import * as mdb from "./message-db.ts";
 import { hasTeamAuthority } from "./peer-roster.ts";
-import { Store, toWireTask, type BotRecord } from "./store.ts";
+import { flushLaterSaves } from "./save-batch.ts";
+import { Store, toWireTask, type BotRecord, type Message } from "./store.ts";
 import type { TeamSetupRequest } from "../shared/team-setup.ts";
 import { SECTION_CONTEXTS_FILE, readSectionContext, writeSectionContext } from "./section-context.ts";
 import { TeamComputers } from "./team-computers.ts";
 import { allowsTool } from "../shared/tool-scope.ts";
+import { approvalModeFor } from "../shared/approval-mode.ts";
+import { readRegistry, writeRegistry } from "./testing/registry.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
 
@@ -125,9 +128,9 @@ describe("Store", () => {
   it("retains corrupt persisted tool selection as denied access instead of inheriting all tools", () => {
     const store = new Store(selection);
     const bot = store.createBot({ name: "Corrupt selection fixture" });
-    const bots = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
+    const bots = readRegistry(DATA_DIR).bots;
     bots[0].toolScope = { allow: "all" };
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(bots));
+    writeRegistry(DATA_DIR, { bots });
     const restored = new Store(selection).bot(bot.id)!;
     expect(restored).toHaveProperty("toolScope", { allow: "all" });
     expect(allowsTool((restored as unknown as { toolScope: unknown }).toolScope, { kind: "native", name: "read" })).toBe(false);
@@ -161,7 +164,7 @@ describe("Store", () => {
     expect(store.bot(ben.id)).toBeNull();
     expect(store.messagesFor(ben.threadId)).toEqual([]);
     expect(existsSync(soulFile(ben.id))).toBe(false);
-    expect(JSON.parse(readFileSync(join(DATA_DIR, "groups.json"), "utf8"))[0].memberIds).toContain(ben.id);
+    expect(readRegistry(DATA_DIR).rooms[0].memberIds).toContain(ben.id);
     expect(new Store(selection).group(room.id)?.memberIds).toEqual([ada.id]);
   });
 
@@ -195,6 +198,31 @@ describe("Store", () => {
     expect(new Store(selection).group(room.id)?.memberIds).toEqual([ada.id, cleo.id]);
     expect(JSON.parse(readFileSync(groupsFile, "utf8")).find((g: { id: string }) => g.id === room.id).memberIds)
       .toEqual(JSON.parse(before).find((g: { id: string }) => g.id === room.id).memberIds);
+  });
+
+  it("a stand-in is read-only: no write method finds it, so naming one changes nothing of this place's own", () => {
+    const store = new Store(selection);
+    const chief = store.createBot({ section: "Delivery" });
+    store.setChiefOfStaff(chief.id);
+    store.patchBot(chief.id, { managedSections: ["Office"] });
+    const room = store.createGroup("Room", [chief.id], false, "Delivery");
+    const id = "link-0a1b2c3d-atlas";
+    store.standIns.set(id, { id, name: "Atlas", color: "blue", threadId: "", tasks: [], resumeCursors: {}, modelSelection: { instanceId: "", model: "" }, section: "Delivery", home: { place: "0a1b2c3d", placeName: "My Cloud", botId: "atlas" } } as unknown as BotRecord);
+    const bots = readFileSync(join(DATA_DIR, "bots.json"), "utf8"), groups = readFileSync(join(DATA_DIR, "groups.json"), "utf8");
+    const changes: string[] = [];
+    store.onChange((change) => { changes.push(change.type); });
+    expect(store.bot(id)?.name).toBe("Atlas");
+    expect(store.setChiefOfStaff(id)).toBeNull();
+    expect(store.bot(chief.id)).toMatchObject({ chiefOfStaff: true, managedSections: ["Office"] });
+    expect(store.deleteBot(id)).toBe(false);
+    expect(store.patchBot(id, { name: "Renamed" })).toBeNull();
+    expect(store.createTask(id, "A thread")).toBeFalsy();
+    expect(store.tasks(id)).toEqual([]);
+    expect(store.standIns.get(id)).toMatchObject({ name: "Atlas", tasks: [] });
+    expect(store.group(room.id)?.memberIds).toEqual([chief.id]);
+    expect(changes).toEqual([]);
+    expect(readFileSync(join(DATA_DIR, "bots.json"), "utf8")).toBe(bots);
+    expect(readFileSync(join(DATA_DIR, "groups.json"), "utf8")).toBe(groups);
   });
 
   it("renames populated teams without changing members, conversations, grants or computer identity", () => {
@@ -390,7 +418,7 @@ describe("Store", () => {
     const reloaded = new Store(selection);
     expect(reloaded.taskByThread(bot.id, bot.threadId)).toMatchObject({ surface: "local", surfaceSource: "user" });
     expect(toWireTask(reloaded.taskByThread(bot.id, bot.threadId)!, selection())).not.toHaveProperty("surfaceSource");
-    const saved = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8")) as any[];
+    const saved = readRegistry(DATA_DIR).bots as any[];
     expect(saved[0].tasks[0]).toMatchObject({ surface: "local", surfaceSource: "user" });
   });
 
@@ -415,7 +443,7 @@ describe("Store", () => {
     expect(store.taskByThread(bot.id, legacyMismatch.threadId)).toMatchObject({ surface: "local" });
     expect(store.taskByThread(bot.id, autoMatch.threadId)).toMatchObject({ surface: "vm" });
     expect(changes).toHaveBeenCalledTimes(1);
-    const saved = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8")) as any[];
+    const saved = readRegistry(DATA_DIR).bots as any[];
     const savedCleared = saved[0].tasks.find((task: any) => task.threadId === autoMismatch.threadId);
     expect(savedCleared).not.toHaveProperty("surface");
     expect(savedCleared).not.toHaveProperty("surfaceSource");
@@ -434,16 +462,19 @@ describe("Store", () => {
     const bot = store.createBot({}, { seedMessages: false });
     store.setResumeCursor(bot.id, "claude", { sessionId: "s-1" }, bot.threadId);
     store.patchTask(bot.id, bot.threadId, { lastContextModel: "claude-sonnet-5" });
+    flushLaterSaves();
     const saved = statSync(file).ino;
     const events: unknown[] = [];
     store.onChange((change) => events.push(change));
 
     store.setResumeCursor(bot.id, "claude", { sessionId: "s-1" }, bot.threadId);
     store.patchTask(bot.id, bot.threadId, { lastContextModel: "claude-sonnet-5" });
+    flushLaterSaves();
     expect(statSync(file).ino).toBe(saved);
-    expect(events).toEqual([{ type: "bot", botId: bot.id }]);
+    expect(events).toEqual([{ type: "bot", botId: bot.id, threadId: bot.threadId }]);
 
     store.setResumeCursor(bot.id, "claude", { sessionId: "s-2" }, bot.threadId);
+    flushLaterSaves();
     expect(statSync(file).ino).not.toBe(saved);
     expect(new Store(selection).taskByThread(bot.id, bot.threadId)?.resumeCursors).toEqual({ claude: { sessionId: "s-2" } });
   });
@@ -453,11 +484,13 @@ describe("Store", () => {
     const store = new Store(selection);
     const bot = store.createBot({ name: "Original" }, { seedMessages: false });
     store.setResumeCursor(bot.id, "claude", { sessionId: "s-1" }, bot.threadId);
+    flushLaterSaves();
     const edited = JSON.parse(readFileSync(file, "utf8"));
     edited[0].name = "Edited on disk";
     writeFileSync(file, JSON.stringify(edited, null, 2));
 
     store.setResumeCursor(bot.id, "claude", { sessionId: "s-2" }, bot.threadId);
+    flushLaterSaves();
     expect(JSON.parse(readFileSync(file, "utf8"))[0].name).toBe("Original");
   });
 
@@ -551,6 +584,44 @@ describe("Store", () => {
     expect(reloaded.taskByThread(bot.id, picked.threadId)).toMatchObject({ modelSelection: opus, approvalMode: "full" });
   });
 
+  it("remembers an owner's thread pick for new threads in the same save, until the bot's model is picked or its engine goes", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const first = store.activeTask(bot.id)!;
+    const follower = store.createTask(bot.id)!;
+    const opus = { instanceId: "claude", model: "claude-opus-5" };
+    const save = vi.spyOn(store as unknown as { saveBots(bots: BotRecord[]): void }, "saveBots");
+    store.switchTaskModel(bot.id, first.threadId, opus, false, false, {}, true);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(bot).toMatchObject({ modelSelection: selection(), newThreadModel: opus });
+    expect(follower.modelSelection).toBeUndefined();
+    expect(new Store(selection).bot(bot.id)?.newThreadModel).toEqual(opus);
+    store.switchTaskModel(bot.id, follower.threadId, { ...opus, model: "claude-haiku-4-5" }, false, false);
+    expect(bot.newThreadModel).toEqual(opus);
+    store.switchTaskModel(bot.id, follower.threadId, selection(), false, false, {}, true);
+    expect(bot.newThreadModel).toBeUndefined();
+    store.switchTaskModel(bot.id, first.threadId, opus, false, false, {}, true);
+    store.patchBot(bot.id, { modelSelection: { ...opus, model: "claude-haiku-4-5" } });
+    expect(bot.newThreadModel).toBeUndefined();
+    store.switchTaskModel(bot.id, first.threadId, opus, false, false, {}, true);
+    store.switchTaskModel(bot.id, first.threadId, opus, true, false, {}, true);
+    expect(store.bot(bot.id)).toMatchObject({ modelSelection: opus });
+    expect(store.bot(bot.id)?.newThreadModel).toBeUndefined();
+    store.switchTaskModel(bot.id, follower.threadId, { instanceId: "spare", model: "claude-opus-5" }, false, false, {}, true);
+    store.renameInstances(new Map([["spare", "spare-2"]]));
+    expect(store.bot(bot.id)?.newThreadModel).toEqual({ instanceId: "spare-2", model: "claude-opus-5" });
+    store.retireInstances(new Set(["spare-2"]), opus, { canWorkOnCloud: false, keepCloud: () => false });
+    expect(store.bot(bot.id)?.newThreadModel).toBeUndefined();
+  });
+
+  it("drops an image route whose engine is retired", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    store.patchBot(bot.id, { imageModelSelection: { instanceId: "spare", model: "claude-opus-5" } });
+    store.retireInstances(new Set(["spare"]), selection(), { canWorkOnCloud: false, keepCloud: () => false });
+    expect(store.bot(bot.id)?.imageModelSelection).toBeUndefined();
+  });
+
   it("createBot seeds a greeting without promising engine-specific tools", () => {
     const store = new Store(selection, undefined, undefined, "en");
     const bot = store.createBot();
@@ -634,12 +705,12 @@ describe("Store", () => {
     original.appendMessage(group.threadId, { role: "user", kind: "text", text: "Keep the group conversation" });
     const botMessages = original.messagesFor(bot.threadId);
     const groupMessages = original.messagesFor(group.threadId);
-    const bots = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
-    const groups = JSON.parse(readFileSync(join(DATA_DIR, "groups.json"), "utf8"));
+    const bots = readRegistry(DATA_DIR).bots;
+    const groups = readRegistry(DATA_DIR).rooms;
     delete bots[0].tasks; delete bots[0].soulHash;
     delete groups[0].tasks; delete groups[0].defaultResponder;
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(bots));
-    writeFileSync(join(DATA_DIR, "groups.json"), JSON.stringify(groups));
+    writeRegistry(DATA_DIR, { bots });
+    writeRegistry(DATA_DIR, { rooms: groups });
     const malformed = '{"version":1,"contexts":';
     writeFileSync(SECTION_CONTEXTS_FILE, malformed);
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -650,8 +721,8 @@ describe("Store", () => {
       expect(restored.group(group.id)?.defaultResponder).toEqual({ kind: "member", botId: bot.id });
       expect(restored.messagesFor(bot.threadId)).toEqual(botMessages);
       expect(restored.messagesFor(group.threadId)).toEqual(groupMessages);
-      expect(JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"))[0].tasks).toHaveLength(1);
-      expect(JSON.parse(readFileSync(join(DATA_DIR, "groups.json"), "utf8"))[0].tasks).toHaveLength(1);
+      expect(readRegistry(DATA_DIR).bots[0].tasks).toHaveLength(1);
+      expect(readRegistry(DATA_DIR).rooms[0].tasks).toHaveLength(1);
       expect(warning.mock.calls.some(([message]) => String(message).includes("[teams] Startup could not register"))).toBe(true);
       const beforeBots = structuredClone(restored.bots);
       const beforeGroups = structuredClone(restored.groups);
@@ -691,6 +762,25 @@ describe("Store", () => {
     const whole = new Store(selection).messagesTail(bot.threadId, 100);
     expect(whole.messages).toHaveLength(10);
     expect(whole.hasMore).toBe(false);
+  });
+
+  it("newestMessageId answers from the cached thread, or with one indexed read when it is not cached", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({}, { seedMessages: false });
+    expect(store.newestMessageId(bot.threadId)).toBeUndefined();
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "first" });
+    const last = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "second" });
+    expect(store.newestMessageId(bot.threadId)).toBe(last.id);
+    flushLaterSaves();
+    const read = vi.spyOn(mdb, "readThread");
+    try {
+      const fresh = new Store(selection);
+      expect(fresh.newestMessageId(bot.threadId)).toBe(last.id);
+      expect(fresh.newestMessageId("no-such-thread")).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it("caches a complete tail but never caches a zero-message page as an empty thread", () => {
@@ -869,6 +959,7 @@ describe("Store", () => {
     // Providers occasionally report a cache count larger than input.
     store.addTaskUsage(bot.id, bot.threadId, { input: 10, output: 0, cachedInput: 20, costUsd: null });
     expect(store.addTaskUsage(bot.id, "no-such-thread", { input: 5, output: 5, costUsd: null })).toBeNull();
+    flushLaterSaves();
 
     const reloaded = new Store(selection);
     expect(reloaded.taskByThread(bot.id, bot.threadId)?.usage).toMatchObject({
@@ -1070,7 +1161,7 @@ describe("Store", () => {
     });
     expect(reloaded.bot(bot.id)).not.toHaveProperty("approvalGrant");
 
-    const persisted: BotRecord[] = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
+    const persisted: BotRecord[] = readRegistry(DATA_DIR).bots;
     expect(persisted.find((candidate) => candidate.id === bot.id)).toMatchObject({
       approvalMode: "ask",
       autoApprove: false,
@@ -1117,12 +1208,12 @@ describe("Store", () => {
     const vps = store.createBot();
     const invalid = store.createBot();
     const absent = store.createBot();
-    const raw: BotRecord[] = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
+    const raw: BotRecord[] = readRegistry(DATA_DIR).bots;
     raw.find((bot) => bot.id === boat.id)!.cloudBackend = "box";
     raw.find((bot) => bot.id === vps.id)!.cloudBackend = "vps";
     (raw.find((bot) => bot.id === invalid.id) as unknown as { cloudBackend: string }).cloudBackend = "daytona";
     delete raw.find((bot) => bot.id === absent.id)!.cloudBackend;
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(raw));
+    writeRegistry(DATA_DIR, { bots: raw });
 
     const reloaded = new Store(selection);
     expect(reloaded.bot(boat.id)?.cloudBackend).toBe("box");
@@ -1130,7 +1221,7 @@ describe("Store", () => {
     expect(reloaded.bot(invalid.id)?.cloudBackend).toBeUndefined();
     expect(reloaded.bot(absent.id)?.cloudBackend).toBeUndefined();
 
-    const saved: BotRecord[] = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
+    const saved: BotRecord[] = readRegistry(DATA_DIR).bots;
     expect(saved.find((bot) => bot.id === boat.id)?.cloudBackend).toBe("box");
     expect(saved.find((bot) => bot.id === vps.id)?.cloudBackend).toBe("vps");
     expect(saved.find((bot) => bot.id === invalid.id)).not.toHaveProperty("cloudBackend");
@@ -1232,7 +1323,7 @@ describe("Store", () => {
       "provider-tool:claude:linear:list_issues:config-one",
     ]);
 
-    const persisted: BotRecord[] = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
+    const persisted: BotRecord[] = readRegistry(DATA_DIR).bots;
     expect(persisted.find((candidate) => candidate.id === bot.id)?.alwaysAllow).toEqual(
       reloaded.bot(bot.id)?.alwaysAllow,
     );
@@ -1309,6 +1400,24 @@ describe("Store", () => {
       expect(bot.modelSelection.effort).toBe("medium");
       expect(bot.tasks?.[0].modelSelection).toBeUndefined();
     }
+  });
+
+  it("starts a bot a team setup creates at the saved New bot level, and at the default without one", () => {
+    const store = new Store(selection);
+    const chief = store.createBot({ name: "Chief", section: "Ops" });
+    store.patchBot(chief.id, { chiefOfStaff: true });
+    const setup = (requestId: string, botId: string, approval?: "ask" | "auto" | "full") => store.applyTeamSetup({ version: 1, requestId, botId: chief.id,
+      threadId: chief.threadId, reason: "Requested", createdAt: 1, requesterRevision: "fixture", newTeams: [], operations: [
+        { action: "create", botId, threadId: `${botId}-thread`, fields: { name: botId, section: "Ops", modelSelection: selection() } },
+      ] }, approval);
+    setup("setup-auto", "templated", "auto");
+    setup("setup-plain", "plain");
+    const reloaded = new Store(selection);
+    expect(approvalModeFor(reloaded.bot("templated")!)).toBe("auto");
+    expect(reloaded.bot("templated")?.autoApprove).toBe(true);
+    expect(approvalModeFor(reloaded.projectBotForTask("templated", "templated-thread")!)).toBe("auto");
+    expect(reloaded.bot("plain")?.approvalMode).toBeUndefined();
+    expect(reloaded.bot("plain")?.autoApprove).toBe(false);
   });
 
   it("gives a new department to a Chief in charge of every department once the write that made it is saved", async () => {
@@ -1646,6 +1755,7 @@ describe("Store", () => {
     const bot = store.createBot();
     store.setResumeCursor(bot.id, "claude", "sess-abc");
     store.setResumeCursor(bot.id, "codex", "thread-xyz");
+    flushLaterSaves();
 
     const reloaded = new Store(selection);
     expect(reloaded.bot(bot.id)?.resumeCursors).toEqual({ claude: "sess-abc", codex: "thread-xyz" });
@@ -1747,6 +1857,27 @@ describe("Store", () => {
     ]);
   });
 
+  it("branchMessage keeps an automation's line automated when its words are sent again, and only then", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const followUp = "[Wait finished: the build] Tell me how it went.";
+    const automatedLine = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: `${followUp}\n`, automated: true, waitId: "w1" });
+    const typed = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Thanks" });
+    const live: Message[] = [];
+    store.onChange((change) => { if (change.type === "message") live.push(change.message); });
+
+    const again = store.branchMessage(bot.threadId, automatedLine.id, followUp)!;
+    const edited = store.branchMessage(bot.threadId, automatedLine.id, "Tell me tomorrow instead.")!;
+    const typedAgain = store.branchMessage(bot.threadId, typed.id, "Thanks")!;
+
+    expect(live.map((message) => [message.id, message.automated, message.waitId])).toEqual([[again.id, true, "w1"], [edited.id, undefined, undefined], [typedAgain.id, undefined, undefined]]);
+    const reread = new Store(selection).messagesFor(bot.threadId);
+    expect(reread.find((message) => message.id === again.id)).toMatchObject({ text: followUp, automated: true, waitId: "w1" });
+    expect(reread.find((message) => message.id === edited.id)).not.toHaveProperty("automated");
+    expect(reread.find((message) => message.id === edited.id)).not.toHaveProperty("waitId");
+    expect(reread.find((message) => message.id === typedAgain.id)).not.toHaveProperty("automated");
+  });
+
   it("setActiveLeaf switches branches and descends to the newest leaf", () => {
     const store = new Store(selection);
     const bot = store.createBot();
@@ -1787,25 +1918,12 @@ describe("Store", () => {
   it("busy is wiped even when bots.json says otherwise", () => {
     const store = new Store(selection);
     const bot = store.createBot();
-    const raw: BotRecord[] = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
+    const raw: BotRecord[] = readRegistry(DATA_DIR).bots;
     raw.find((b) => b.id === bot.id)!.busy = true;
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(raw));
+    writeRegistry(DATA_DIR, { bots: raw });
 
     const reloaded = new Store(selection);
     expect(reloaded.bot(bot.id)?.busy).toBe(false);
-  });
-  it("createBot with seedMessages:false starts with an empty transcript", () => {
-    const store = new Store(selection);
-    const bot = store.createBot({ name: "Imported" }, { seedMessages: false });
-    expect(store.messagesFor(bot.threadId)).toHaveLength(0);
-  });
-
-  it("persists the per-bot composio gate", () => {
-    const store = new Store(selection);
-    const bot = store.createBot();
-    store.patchBot(bot.id, { composio: false });
-    const reloaded = new Store(selection);
-    expect(reloaded.bot(bot.id)?.composio).toBe(false);
   });
 
   it("deleteBot removes the bot and its durable transcript", () => {
@@ -2024,6 +2142,19 @@ describe("Store change stream", () => {
     expect(titled?.openedBy?.botId).toBe(sender.id);
     store.renameTask(recipient.id, row.threadId, "Export verification");
     expect(store.retitleTask(recipient.id, row.threadId, `@Scout ${brief}`, "Late title")).toBeNull();
+  });
+
+  it("a first line that is only OpenMausBot's note leaves the thread untitled for the next line", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({ name: "Scout" });
+    const retry = "[From OpenMausBot · retry · information only — requested by OpenMausBot, automatically. Continue the request above.]";
+    const row = store.createTask(bot.id)!;
+    expect(store.titleTaskFromFirstMessage(bot.id, retry, row.threadId)).toBeNull();
+    expect(store.titleTaskFromFirstMessage(bot.id, "Check the invoices", row.threadId)?.title).toBe("Check the invoices");
+    const group = store.createGroup("Ops", [bot.id])!;
+    const task = store.activeGroupTask(group.id)!;
+    expect(store.titleGroupTaskFromFirstMessage(group.id, retry, task.threadId)).toBeNull();
+    expect(store.titleGroupTaskFromFirstMessage(group.id, "Audit the payroll", task.threadId)?.title).toBe("Audit the payroll");
   });
 
   it("channel first-message titling reports the row it named, and a late retitle cannot undo a rename", () => {
@@ -2596,12 +2727,12 @@ describe("soul", () => {
   it("backfills old bots' mirrors before the first non-soul history change", async () => {
     const store = new Store(selection);
     const bot = store.createBot();
-    const raw = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8")) as Record<string, unknown>[];
+    const raw = readRegistry(DATA_DIR).bots as Record<string, unknown>[];
     for (const record of raw) {
       delete record.soul;
       delete record.soulHash;
     }
-    writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(raw));
+    writeRegistry(DATA_DIR, { bots: raw });
     rmSync(join(DATA_DIR, "bots", bot.id), { recursive: true, force: true });
     const reloaded = new Store(selection);
     expect(reloaded.bot(bot.id)?.soul).toBe("");
@@ -2632,7 +2763,7 @@ describe("soul", () => {
     expect(() => store.patchBotProfile(bot.id, { name: "Kiwi", soul: "new", lastProfileRequestId: "card" })).toThrow("disk full");
     expect(bot).toEqual(before);
     expect(readFileSync(soulFile(bot.id), "utf8")).toBe("");
-    expect(JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"))[0].name).toBe(before.name);
+    expect(readRegistry(DATA_DIR).bots[0].name).toBe(before.name);
     save.mockRestore();
     const emit = vi.fn();
     store.onChange(emit);

@@ -6,6 +6,9 @@ export const DENYLIST = Object.freeze([
   { suffix: "posthog.com" },
   { suffix: "openmausbot.com" },
   { suffix: "mausbot.si" },
+  { suffix: "mausbot.com" },
+  { suffix: "mausbot.cloud" },
+  { suffix: "mausbot.page" },
   { suffix: "milindsoni201.workers.dev" },
   { host: "omb-cloud-staging.fly.dev" },
   { host: "logos.composio.dev" },
@@ -60,3 +63,16 @@ export function blockingFetch(fetchImpl = globalThis.fetch) {
 export function installEgressBlock(session) {
   session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: isBlockedUrl(details.url) }));
 }
+
+/**
+ * Upstream's own privacy switch (shared/privacy.ts), held on unless the environment already says otherwise: no usage
+ * data, launch events, daily check-in, @devs reports, website icons or engine telemetry. The denylist stays the backstop.
+ */
+export function holdOffTheGrid(env = process.env) {
+  env.OMB_OFF_THE_GRID ??= "1";
+  env.OMB_TELEMETRY ??= "0";
+  env.OMB_DAILY_CHECKIN ??= "0";
+}
+
+// Upstream's suites test the switches from their own defaults.
+if (!process.env.VITEST && !process.env.NODE_TEST_CONTEXT) holdOffTheGrid();
