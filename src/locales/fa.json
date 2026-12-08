@@ -1618,6 +1618,7 @@
   "settings.threads.title": "رشته‌های موازی",
   "settings.recovery.title": "بازیابی خودکار",
   "settings.continueAfterLimit.group": "وقتی به سقف استفاده می‌رسید",
+  "settings.accountPool.group": "مجموعه حساب‌ها",
   "settings.continueAfterLimit.title": "وقتی سقف بازنشانی شد، خودش ادامه دهد",
   "settings.teammateSkills.title": "ربات رهبر می‌تواند مهارت‌های هم‌تیمی‌ها را تغییر دهد",
   "model.threadBusy": "پیش از تغییر مدل این رشته، نوبت آن را متوقف کنید",

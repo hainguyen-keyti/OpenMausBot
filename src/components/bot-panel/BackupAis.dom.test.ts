@@ -156,6 +156,14 @@ describe("a bot's backup AIs in Simple", () => {
     expect(onChange).toHaveBeenCalledWith([{ ...backup, variant: "thinking-medium" }]);
   });
 
+  it("names the account on each row when two sign-ins of one engine are listed (fork)", () => {
+    const work = engine("gemini-work", "work@example.com", "geminiAgent", [["gemini-3-pro", "Gemini 3 Pro"]]);
+    fixture.instances.push(work);
+    render([{ instanceId: "gemini", model: "gemini-3-pro" }, { instanceId: "gemini-work", model: "gemini-3-pro" }]);
+    const accounts = [...host.querySelectorAll("[data-backup]")].map((row) => row.querySelector("[data-backup-account]")?.textContent ?? "");
+    expect(accounts).toEqual([" · Gemini", " · work@example.com"]);
+  });
+
   it("stops offering Add at the most the bot can keep", () => {
     const full = Array.from({ length: MAX_BACKUPS }, (_, index) => ({ instanceId: `engine-${index}`, model: "m" }));
     render(full);

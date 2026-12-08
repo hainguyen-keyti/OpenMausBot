@@ -22,12 +22,13 @@
 // The failure is a plain error for the shared ACP runtime to throw, worded as every engine's usage limit is. A reset
 // time is taken only inside the coming eight days, and a log or step too large to read quickly is not read.
 import type { Stats } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { AcpReportedFailure } from "./acp/failure-words.ts";
 import { engineFailure } from "./engine-errors.ts";
+import { ANTIGRAVITY_APP_DATA_DIR } from "./antigravity-profile-paths.ts";
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
@@ -159,6 +160,13 @@ function usageLimit(provider: string, text: string, now: number, timeZone?: stri
   return new AcpReportedFailure({ ...failure, ...(resetsAt === undefined ? {} : { limitResetsAt: resetsAt }) }, true);
 }
 
+const VALIDATION_REQUIRED = /\bVALIDATION_REQUIRED\b/u;
+const VERIFY_ACCOUNT = /\bverify your account\b/iu;
+
+/** Fork: the failure is Google asking a person to verify the account before it serves it again. */
+export const antigravityAccountVerification = (error: unknown): boolean =>
+  (error as { acpAccountVerification?: unknown } | null)?.acpAccountVerification === true;
+
 /** Reorders STATUS_ERROR's groups to API_ERROR's: HTTP status, message, status name. */
 function statusError(text: string): readonly [string, string, string, string] | null {
   const match = STATUS_ERROR.exec(text);
@@ -194,6 +202,11 @@ export function antigravityTurnFailure(
   const [, httpStatus, message, status] = apiError;
   if (httpStatus === "429" || status === "RESOURCE_EXHAUSTED") return restarting(usageLimit(provider, text, now, timeZone));
   const http = Number(httpStatus);
+  // Fork: Google holding the account until a person verifies it (403 VALIDATION_REQUIRED) stops every turn on that
+  // sign-in, as a sign-out does, so another sign-in in the bot's backups carries on (antigravityAccountVerification).
+  if (http === 403 && (VALIDATION_REQUIRED.test(text) || VERIFY_ACCOUNT.test(message!))) {
+    return restarting(Object.assign(new AcpReportedFailure(engineFailure(provider, message!.trim(), { kind: "refused", status: http })!, false), { acpAccountVerification: true }));
+  }
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transient = http >= 500 || (http === 404 && step?.reachedModel === true);
   return restarting(new AcpReportedFailure(engineFailure(provider, message!.trim(), { kind: transient ? "server" : "refused", status: http })!, false));
@@ -260,6 +273,42 @@ export async function watchAntigravityPromptOutcome(
         step = undefined;
       }
     }
-    return antigravityTurnFailure(provider, stopReasonOf(result), step, now());
+    const failure = antigravityTurnFailure(provider, stopReasonOf(result), step, now());
+    if (failure === undefined || !antigravityAccountVerification(failure)) return failure;
+    const url = await antigravityValidationUrl(before.root);
+    return url === undefined ? failure : withValidationUrl(failure, url);
   };
+}
+
+const VALIDATION_URL = /"validation_url":\s*"(https:\/\/accounts\.google\.com\/[^"\s\\]+)"/gu;
+const LOG_TAIL_BYTES = 256 * 1024;
+
+/** Fork: the "Verify your account" link Google sent with its last 403, read from the end of the profile's newest
+ * runtime log. The error step names only the reason; signing out and in again does not lift the hold, only this page
+ * does, so the person needs the link itself. Undefined when no log names one. */
+export async function antigravityValidationUrl(profileRoot: string): Promise<string | undefined> {
+  try {
+    const directory = join(profileRoot, ANTIGRAVITY_APP_DATA_DIR, "log");
+    const logs = await Promise.all((await readdir(directory))
+      .filter((name) => /^acp-server-.*\.log$/u.test(name))
+      .map(async (name) => ({ path: join(directory, name), info: await lstat(join(directory, name)) })));
+    const newest = logs.filter(({ info }) => info.isFile()).sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)[0];
+    if (newest === undefined) return undefined;
+    const handle = await open(newest.path, "r");
+    try {
+      const length = Math.min(newest.info.size, LOG_TAIL_BYTES);
+      const buffer = Buffer.alloc(length);
+      await handle.read(buffer, 0, length, newest.info.size - length);
+      return [...buffer.toString("utf8").matchAll(VALIDATION_URL)].at(-1)?.[1];
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function withValidationUrl(failure: AcpReportedFailure, url: string): AcpReportedFailure {
+  const message = `${failure.facts.message} Google is holding this account until a person verifies it: open ${url} in a browser, signed in to that Google account, and finish the check. Signing out and in again does not lift it.`;
+  return Object.assign(new AcpReportedFailure({ ...failure.facts, message }, failure.acpUsageLimit), { acpSessionFailure: true, acpAccountVerification: true });
 }

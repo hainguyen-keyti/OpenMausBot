@@ -8,6 +8,7 @@ import { useTeamPeople } from "@/state/team-people";
 import { AdminOnly } from "../../AdminOnly";
 import { AutomaticRecoverySettings } from "../../AutomaticRecoverySettings";
 import { ContinueAfterLimitSetting } from "../../ContinueAfterLimitSetting";
+import { AccountPoolSetting } from "../../AccountPoolSetting";
 import { AwayEmailsSetting } from "../../AwayEmailsSetting";
 import { PausedBotsButton } from "../../AwakeBotsPicker";
 import { BrowserIdleTimeoutRow, BrowserProxyRow, BuiltInBrowserRow, NewBrowserSettings, ServerSitesRow } from "../../BrowserSettingsRows";
@@ -155,6 +156,8 @@ export function AiPage() {
         </SettingsGroup>
       )}
       <AdvancedSection anchor="backup-model"><SettingsGroup label={t("settings.ai.backupModel")} block="backup-model"><AutomaticRecoverySettings /></SettingsGroup><SettingsGroup label={t("settings.continueAfterLimit.group")} block="continue-after-limit"><ContinueAfterLimitSetting /></SettingsGroup></AdvancedSection>
+      {/* Fork: the account pool, shown in Simple mode too. */}
+      <SettingsGroup label={t("settings.accountPool.group")} block="account-pool"><AccountPoolSetting /></SettingsGroup>
       <AdvancedSection anchor="routing"><DecisionModelSettings /></AdvancedSection>
       <AdvancedSection anchor="images"><ImageGenerationSettings /></AdvancedSection>
       <AdvancedSection anchor="videos"><VideoGenerationSettings /></AdvancedSection>

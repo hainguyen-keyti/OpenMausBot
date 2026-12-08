@@ -30,7 +30,7 @@ interface Fixture {
   restart: () => Promise<void>;
 }
 
-async function withLimitFixture(setup: { recovery?: unknown; features?: Record<string, boolean>; secondClaude?: boolean; codex?: false; signedOut?: boolean; claudeEnv?: Record<string, string> }, check: (fixture: Fixture) => Promise<void>) {
+async function withLimitFixture(setup: { recovery?: unknown; features?: Record<string, boolean>; secondClaude?: boolean; secondClaudeEnv?: Record<string, string>; codex?: false; signedOut?: boolean; claudeEnv?: Record<string, string> }, check: (fixture: Fixture) => Promise<void>) {
   const fixture = await launchVerificationServer({});
   const { dataDir, url, logPath } = fixture.info;
   const limitedFile = join(dataDir, "claude-limited.json");
@@ -61,7 +61,8 @@ async function withLimitFixture(setup: { recovery?: unknown; features?: Record<s
     config.instances.claude.environment = { ...config.instances.claude.environment, FAKE_CLAUDE_LIMITED_FILE: limitedFile, FAKE_CLAUDE_PROMPTS: promptsFile, FAKE_CLAUDE_TOOL_CALLS: "[]",
       ...(setup.signedOut ? { FAKE_CLAUDE_MODE: "not-logged-in" } : {}), ...setup.claudeEnv };
     if (setup.codex !== false) config.instances.codex = { driver: "codex", config: { cli: fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url)) } };
-    if (setup.secondClaude) config.instances.claudeWork = { ...config.instances.claude, displayName: "Second Claude sign-in" };
+    if (setup.secondClaude) config.instances.claudeWork = { ...config.instances.claude, displayName: "Second Claude sign-in",
+      environment: { ...config.instances.claude.environment, ...setup.secondClaudeEnv } };
     if (setup.recovery) config.automaticRecovery = setup.recovery;
     if (setup.features) config.features = { ...config.features, ...setup.features };
     writeFileSync(configPath, JSON.stringify(config));
@@ -254,6 +255,26 @@ it("never moves to another sign-in of the same engine; the stopped turn offers C
       expect(messages.find((message) => message.tool?.name?.startsWith("error:")).tool).toMatchObject({ ok: false, limitResetsAt: resetsAt * 1000 });
       expect(claudePrompts()).toHaveLength(1);
       expect((await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === bot.id).tasks.find((entry: any) => entry.threadId === threadId).modelSelection?.instanceId ?? "claude").toBe("claude");
+    });
+}, 120_000);
+
+// Fork: with the account pool on, the other sign-in chosen as backup carries the turn on, and only once per pool slot.
+it("with the fork's account pool on, another sign-in of the same engine carries the limited turn on", async () => {
+  await withLimitFixture({ recovery: { enabled: true, backup: { instanceId: "claudeWork", model: "claude-sonnet-5" } }, secondClaude: true, codex: false,
+    features: { accountPool: true }, secondClaudeEnv: { FAKE_CLAUDE_LIMITED_FILE: "/nonexistent/claude-work-limited.json" } },
+    async ({ api, control, limit, claudePrompts }) => {
+      limit(Math.floor(Date.now() / 1000) + 600);
+      expect((await api("GET", "/api/config")).features).toMatchObject({ accountPool: true });
+      const { bot } = await control("new-bot", "--name", "Pooled");
+      const threadId = bot.activeTaskId;
+      await control("send", "--bot", bot.id, "--task", threadId, "--text", "Summarize the inbox");
+      expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("settled");
+      const messages = await messagesOf(api, threadId);
+      expect(recoveryLines(messages)).toEqual([expect.stringMatching(/^recovery: .+ hit its limit \(resets .+\), so .+ took over\.$/)]);
+      expect(messages.findLast((message) => message.role === "bot" && message.kind === "text")).toMatchObject({ turnSucceeded: true });
+      expect((await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === bot.id).tasks.find((entry: any) => entry.threadId === threadId).modelSelection)
+        .toMatchObject({ instanceId: "claudeWork" });
+      expect(claudePrompts().length).toBeGreaterThanOrEqual(2);
     });
 }, 120_000);
 

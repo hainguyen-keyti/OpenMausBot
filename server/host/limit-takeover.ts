@@ -12,6 +12,7 @@ import type { InstanceConfigMap, ProviderAdapter, RuntimeEvent } from "../contra
 import { readyToRun, signedOut as statusSignedOut, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
 import { engineFailureKind } from "../drivers/engine-errors.ts";
 import { classifyError } from "../drivers/retry.ts";
+import { otherSignInOfSameSubscription } from "../../shared/limit-backup.ts";
 import { failoverLine, limitBackupAllowed, signedOutLine, type LimitFailover } from "../limit-failover.ts";
 import { LimitNotices, limitNoticeText, signedOutNoticeText } from "../limit-notices.ts";
 import { UNNAMED_LIMIT_MS } from "../limit-resets.ts";
@@ -34,12 +35,16 @@ const SIGNED_OUT_STRETCH_MS = 30 * 24 * 60 * 60_000;
 /** Refusals never end a sign-out's stretch, so the person is told again this often, once across all bots. */
 export const SIGNED_OUT_REPEAT_MS = 24 * 60 * 60_000;
 const EVERY_BOT = "every-bot";
+/** Fork: with the account pool on, one bot brings in at most this many other sign-ins of the same AI per hour at a limit;
+ * past that it waits for a reset, since a burst of account switches is what a provider notices. */
+export const POOL_NEW_ACCOUNTS_PER_HOUR = 3;
+const POOL_WINDOW_MS = 60 * 60_000;
 
 /** A model held by its own limit: until when, when the limit said it resets, and which limit it is. */
 export interface ModelHold { until: number; resetsAt?: number; scope: "model" | "credits" }
 
 export type BackupSkip = "not-configured" | "not-ready" | "limited" | "model-held" | "signed-out" | "same-plan" | "needs-approval"
-  | "missing-capability" | "unknown-model" | "probe-timed-out" | "switch-refused" | "conversation-changed";
+  | "missing-capability" | "unknown-model" | "probe-timed-out" | "switch-refused" | "conversation-changed" | "pool-rate";
 export interface SkippedBackup { selection: ModelSelection; why: BackupSkip; detail?: string }
 
 export type TakeoverEngine = SelectableInstance & { displayName?: string; capabilities: ProviderAdapter["capabilities"] };
@@ -73,6 +78,8 @@ export interface LimitTakeoverDeps {
   tell(bot: Bot, text: string): void;
   /** A conversation moved off a limited or signed-out AI: it goes back once that ends. */
   record(failover: LimitFailover): void;
+  /** Fork: the account pool switch (features.accountPool): another sign-in to the same AI carries a limit too. */
+  accountPool?(): boolean;
   /** OMB_QUOTA_SWITCH: off, nothing carries on by itself. */
   enabled?(): boolean;
   /** Where the AIs run, for the sign-out notice: "on the Cloud", "on this computer". */
@@ -171,11 +178,33 @@ export function createLimitTakeover(deps: LimitTakeoverDeps) {
     notices.endedEverywhere(signedOutKey(instanceId));
   };
 
+  /** Fork account pool: per bot and sign-in, when this bot first and last ran on it after a limit moved it there. */
+  const poolUse = new Map<string, { first: number; last: number }>();
+  const poolKey = (botId: string, instanceId: string) => `${botId}\u0000${instanceId}`;
+  const poolInUse = (botId: string, instanceId: string): boolean => (poolUse.get(poolKey(botId, instanceId))?.last ?? -Infinity) > now() - POOL_WINDOW_MS;
+  const poolFull = (botId: string): boolean => {
+    const since = now() - POOL_WINDOW_MS;
+    let count = 0;
+    for (const [key, use] of poolUse) {
+      if (use.last <= since) poolUse.delete(key);
+      else if (key.startsWith(`${botId}\u0000`) && use.first > since) count++;
+    }
+    return count >= POOL_NEW_ACCOUNTS_PER_HOUR;
+  };
+  /** A limit moved `botId` from one sign-in of an AI to another one of it. */
+  const notePoolUse = (botId: string, from: ModelSelection, to: ModelSelection): void => {
+    const engines = deps.engines();
+    const a = engines.find((engine) => engine.instanceId === from.instanceId), b = engines.find((engine) => engine.instanceId === to.instanceId);
+    if (!a || !b || !otherSignInOfSameSubscription(a, b)) return;
+    const key = poolKey(botId, to.instanceId), use = poolUse.get(key);
+    poolUse.set(key, use && poolInUse(botId, to.instanceId) ? { ...use, last: now() } : { first: now(), last: now() });
+  };
+
   const notReady = (engine: TakeoverEngine): string => engine.enabled === false ? "switched off"
     : engine.snapshot.state !== "available" ? engine.snapshot.reason ?? "unavailable"
     : deps.context.refusal?.(engine) ?? (statusSignedOut(engine) ? "signed out" : "not ready");
 
-  const skipped = (engines: TakeoverEngine[], current: TakeoverEngine, selection: ModelSelection, scope: TakeoverScope, approval?: ApprovalMode): Omit<SkippedBackup, "selection"> | null => {
+  const skipped = (botId: string, engines: TakeoverEngine[], current: TakeoverEngine, selection: ModelSelection, scope: TakeoverScope, approval?: ApprovalMode): Omit<SkippedBackup, "selection"> | null => {
     const engine = engines.find((candidate) => candidate.instanceId === selection.instanceId);
     if (!engine) return { why: "not-configured" };
     if (!readyToRun(engine, deps.context)) return { why: "not-ready", detail: notReady(engine) };
@@ -184,7 +213,11 @@ export function createLimitTakeover(deps: LimitTakeoverDeps) {
     if (engine.instanceId !== current.instanceId) {
       if (signedOutHeld(engine.instanceId)) return { why: "signed-out" };
       // Another sign-in to the same plan never carries a limit (that rotates accounts); it may stand in for one signed out.
-      if (scope !== "signed-out" && !limitBackupAllowed(current, engine, deps.configs()[engine.instanceId], deps.configs()[current.instanceId])) return { why: "same-plan" };
+      if (scope !== "signed-out" && !limitBackupAllowed(current, engine, deps.configs()[engine.instanceId], deps.configs()[current.instanceId])) {
+        // Fork account pool: the person chose to let it, within POOL_NEW_ACCOUNTS_PER_HOUR fresh sign-ins per bot.
+        if (!deps.accountPool?.()) return { why: "same-plan" };
+        if (!poolInUse(botId, engine.instanceId) && poolFull(botId)) return { why: "pool-rate" };
+      }
       // The same rule as switching by hand: a level the other AI has no such mode for needs the person first.
       if (approval && modelSwitchNeedsAsk(approval, current.driverKind, engine.driverKind)) return { why: "needs-approval" };
     }
@@ -213,7 +246,7 @@ export function createLimitTakeover(deps: LimitTakeoverDeps) {
         left.push({ selection: pick, why: scope === "signed-out" ? "signed-out" : "limited" });
         return;
       }
-      const why = skipped(engines, current, pick, scope, approval);
+      const why = skipped(botId, engines, current, pick, scope, approval);
       if (why) left.push({ selection: pick, ...why });
       else out.push(pick);
     };
@@ -260,6 +293,7 @@ export function createLimitTakeover(deps: LimitTakeoverDeps) {
   /** A conversation of `botId` moved from `from` to `to` because `from` was limited or signed out; it goes back once
    * that ends. */
   const moved = (botId: string, threadId: string, from: ModelSelection, to: ModelSelection, resetsAt?: number, scope?: TakeoverScope): void => {
+    if (scope !== "signed-out") notePoolUse(botId, from, to);
     deps.record({ botId, threadId, from, to, resetsAt: resetsAt ?? null, at: now(), ...(scope === "signed-out" ? { why: "signed-out" as const } : {}),
       ...(scope === "engine" && deps.meterOnly?.(from.instanceId, from.model) ? { meter: true as const } : {}) });
   };
@@ -348,6 +382,7 @@ export function createLimitTakeover(deps: LimitTakeoverDeps) {
       if (!held || !(deps.enabled?.() ?? true)) return null;
       const { backups: usable, skipped } = weighBackups(bot.id, selection, held.scope, approvalModeFor(bot), chosen);
       passedOver(bot, selection, held.scope, skipped);
+      if (usable[0] && held.scope !== "signed-out") notePoolUse(bot.id, selection, usable[0]);
       return usable[0] ? { to: usable[0], ...held } : null;
     },
     /** A turn of a room that runs on `to` while `from` is held: the person hears it once, and these are the rows the room

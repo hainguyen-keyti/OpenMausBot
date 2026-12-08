@@ -2228,6 +2228,7 @@
   "settings.recovery.charges": "Los permisos no cambian; algunos cambios de proveedor requieren confirmación. Usar el respaldo puede generar cargos de su proveedor.",
   "settings.recovery.error": "No se pudo guardar la recuperación automática. Inténtalo de nuevo.",
   "settings.continueAfterLimit.group": "Cuando se alcanza un límite de uso",
+  "settings.accountPool.group": "Grupo de cuentas",
   "settings.continueAfterLimit.title": "Continuar automáticamente cuando se restablezca el límite",
   "settings.continueAfterLimit.desc": "Cuando un turno se detiene por un límite de uso y la IA indica cuándo se restablece, continúa donde se quedó tras el restablecimiento, sin pulsar nada. Vuelve a usar tu plan cuando el límite se restablece.",
   "settings.continueAfterLimit.error": "No se pudo guardar este ajuste. Inténtalo de nuevo.",

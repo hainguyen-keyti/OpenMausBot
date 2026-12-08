@@ -291,6 +291,23 @@ describe("an Antigravity turn whose reply was an upstream failure", () => {
     expect(later.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
   }, 90_000);
 
+  // Fork: Google holding the account for verification ends the turn as a sign-out, which hands it to the bot's next sign-in.
+  it("ends the turn as signed out when Google holds the account for verification", async () => {
+    const verify = errorText("Error 403, Message: Verify your account to continue., Status: PERMISSION_DENIED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com reason:VALIDATION_REQUIRED]]");
+    const { created, directory } = await instance("antigravity-outcome-verify", [[USER_INPUT, "hello"], [ERROR_MESSAGE, verify]]);
+    // The runtime writes the 403's link only to its own log, never to the error step.
+    const link = "https://accounts.google.com/v3/signin/continue?plt=test&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini";
+    const log = join(dirname(antigravityTokenPath("antigravity-outcome-verify")), "log");
+    mkdirSync(log, { recursive: true });
+    writeFileSync(join(log, "acp-server-20261208_000000-1.log"), `"reason": "VALIDATION_REQUIRED",\n"validation_url": "${link}",\n`);
+    const recorder = recordEvents(created.adapter);
+    const { turnId } = await created.adapter.sendTurn({ threadId: "verify", text: "hello", model: "gemini-3.8-flash", approvalMode: "full", cwd: directory });
+    await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+    const events = recorder.events.filter((event) => event.turnId === turnId);
+    expect(events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "auth_required" });
+    expect((events.find((event) => event.type === "runtime.error") as { message: string }).message).toContain(link);
+  }, 90_000);
+
   it("starts the turn after a lost thinking signature in a fresh session, from this conversation's context, in a new process", async () => {
     const { created, directory, stepsFile } = await instance("antigravity-outcome-signature", [[USER_INPUT, "hello"], [ERROR_MESSAGE, INVALID_SIGNATURE_ERROR]]);
     const rpc = join(directory, "rpc.jsonl");
