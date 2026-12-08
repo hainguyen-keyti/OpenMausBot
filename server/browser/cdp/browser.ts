@@ -30,12 +30,14 @@ export interface BrowserOptions {
   maxPages?: number;
   /** The page size every headless window is fitted to; null leaves the window as Chrome made it. */
   viewport?: { width: number; height: number } | null;
-  /** The screen pages are told about, in CSS pixels: a window never grows past it, as no real window can. */
+  /** The part of the screen pages are told is free (less the menu bar), in CSS pixels: a window never grows past it, as no real window can. */
   screen?: { width: number; height: number } | null;
   /** Tabs hold HTTP authentication challenges for an answer instead of failing them. */
   handleAuth?: boolean;
   /** The person's own browser: only tabs this driver opens are attached to; theirs are left alone. */
   ownTabsOnly?: boolean;
+  /** The bot's mouse and keyboard move, rest and type as a person's do. Off unless asked for. */
+  humanInput?: boolean;
   timeoutMs?: number;
 }
 
@@ -47,6 +49,7 @@ export class CdpBrowser implements PageHost {
   readonly refCounter = new RefCounter();
   readonly setup: TargetSetup;
   readonly mac: boolean;
+  readonly humanInput: boolean;
   readonly downloads: Downloads | null;
   /** Permission names this Chrome did not accept. */
   unsupportedPermissions: string[] = [];
@@ -67,6 +70,7 @@ export class CdpBrowser implements PageHost {
     this.connection = connection;
     this.#options = options;
     this.mac = (options.platform ?? process.platform) === "darwin";
+    this.humanInput = options.humanInput === true;
     const identity = options.identity ? identityOverride(options.identity, options.acceptLanguage) : null;
     const headless = options.headless ?? true;
     this.setup = { identity, focusEmulation: headless, interceptFileChooser: headless, handleAuth: options.handleAuth === true, noPasskeys: headless };

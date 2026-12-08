@@ -7,6 +7,7 @@
 
 import type { CdpSession } from "./connection.ts";
 import { DriverError } from "./errors.ts";
+import { ROLLOVER_CHANCE, baseLetter, isWordLetter, keyGapMs, keyHoldMs, modifierLeadMs, needsTelex, rolloverLeadMs, telexKeys, telexWordKeys, type ComposeKey, type Pacing } from "./human.ts";
 
 export interface KeyDefinition {
   keyCode?: number;
@@ -395,16 +396,82 @@ export function keyDescription(name: string, modifiers: number): KeyDescription 
 
 const modifierBit = (key: string): number => (key in MODIFIER_BITS ? MODIFIER_BITS[key as Modifier] : 0);
 
-/** Trusted key events for one page. Every event goes through Input.dispatchKeyEvent. */
+/** The key an input method reports while it composes a character. */
+const IME_KEY_CODE = 229;
+
+/**
+ * Trusted key events for one page. Every event goes through Input.dispatchKeyEvent.
+ * With a pacing, keys stay down and follow each other as a person's do (./human.ts).
+ */
 export class Keyboard {
   readonly #session: CdpSession;
   readonly #mac: boolean;
+  readonly #pacing: Pacing | null;
   readonly #pressed = new Set<string>();
   #modifiers = 0;
 
-  constructor(session: CdpSession, { mac }: { mac: boolean }) {
+  constructor(session: CdpSession, { mac, pacing = null }: { mac: boolean; pacing?: Pacing | null }) {
     this.#session = session;
     this.#mac = mac;
+    this.#pacing = pacing;
+  }
+
+  /** When the last key came up, so the next press does not follow it within a millisecond. */
+  #lastUp = 0;
+
+  /** A hand needs a moment between one key coming up and the next chord or text. */
+  async #breathe(): Promise<void> {
+    if (!this.#pacing) return;
+    const rest = Math.round(60 + this.#pacing.random() * 120) - (Date.now() - this.#lastUp);
+    if (rest > 5) await this.#pacing.sleep(rest);
+  }
+
+  async #hold(ms: (random: () => number) => number): Promise<void> {
+    if (this.#pacing) await this.#pacing.sleep(ms(this.#pacing.random));
+  }
+
+  /** Keys that are down and come up on their own while the next key is already being typed, by key code. */
+  readonly #pendingUps = new Map<string, Promise<void>>();
+
+  /** Waits for every key that is still coming up. */
+  async #settle(): Promise<void> {
+    const results = await Promise.allSettled(this.#pendingUps.values());
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
+  /** A key cannot go down again before it has come up. */
+  async #upFirst(code: string): Promise<void> {
+    await this.#pendingUps.get(code)?.catch(() => {});
+  }
+
+  /**
+   * Holds a key that is down, then lets it go. Inside a word the next key now and then goes down first,
+   * as the keys of a person typing fast overlap: then this returns true while the key is still held,
+   * and the caller types the next key without a gap.
+   */
+  async #release(code: string, up: () => Promise<void>, mayRoll: boolean): Promise<boolean> {
+    const pacing = this.#pacing;
+    if (!pacing) {
+      await up();
+      return false;
+    }
+    const hold = keyHoldMs(pacing.random);
+    if (mayRoll && pacing.random() < ROLLOVER_CHANCE) {
+      const pending: Promise<void> = pacing
+        .sleep(hold)
+        .then(up)
+        .finally(() => {
+          if (this.#pendingUps.get(code) === pending) this.#pendingUps.delete(code);
+        });
+      pending.catch(() => {});
+      this.#pendingUps.set(code, pending);
+      await pacing.sleep(rolloverLeadMs(hold, pacing.random));
+      return true;
+    }
+    await pacing.sleep(hold);
+    await up();
+    return false;
   }
 
   get modifiers(): number {
@@ -436,6 +503,7 @@ export class Keyboard {
     const description = keyDescription(name, this.#modifiers);
     this.#modifiers &= ~modifierBit(description.key);
     this.#pressed.delete(description.code);
+    this.#lastUp = Date.now();
     await this.#session.send("Input.dispatchKeyEvent", {
       type: "keyUp",
       modifiers: this.#modifiers,
@@ -448,35 +516,148 @@ export class Keyboard {
 
   /** A character goes through its physical key, so Shift changes it as on a real keyboard; a bare shifted character holds Shift. */
   async press(chord: string): Promise<void> {
+    await this.#settle();
+    await this.#breathe();
     const { modifiers, key } = parseChord(chord, this.#mac);
     const typed = key.length === 1 ? TYPED.get(key) : undefined;
     const name = typed?.code ?? key;
     const held: Modifier[] = typed?.shift && !modifiers.length ? ["Shift"] : modifiers;
-    for (const modifier of held) await this.down(modifier);
+    for (const modifier of held) {
+      await this.down(modifier);
+      await this.#hold(modifierLeadMs);
+    }
     try {
       await this.down(name, editingCommands(name, this.#modifiers, this.#mac));
+      await this.#hold(keyHoldMs);
       await this.up(name);
     } finally {
-      for (const modifier of [...held].reverse()) await this.up(modifier);
+      for (const modifier of [...held].reverse()) {
+        await this.#hold(modifierLeadMs);
+        await this.up(modifier);
+      }
     }
   }
 
-  /** Key events per character, Shift held for shifted ones; characters the US layout lacks are inserted as text. */
-  async type(text: string): Promise<void> {
-    for (const char of text) {
-      const typed = TYPED.get(char);
-      if (!typed) {
-        await this.insertText(char);
+  /**
+   * Key events per character, Shift held for shifted ones; characters the US layout lacks are inserted as text.
+   * With a pacing, a text with Vietnamese letters is typed as with the Vietnamese keyboard on: every word is
+   * composed key by key and closed by the space or mark after it. `pace` below 1 hurries the gaps between keys.
+   */
+  async type(text: string, { pace = 1 }: { pace?: number } = {}): Promise<void> {
+    if (text) await this.#breathe();
+    const chars = [...text];
+    const telex = this.#pacing !== null && needsTelex(text);
+    let previous: string | null = null;
+    let rolled = false;
+    for (let index = 0; index < chars.length; index++) {
+      const char = chars[index]!;
+      if (this.#pacing && previous !== null && !rolled) await this.#pacing.sleep(keyGapMs(previous, char, this.#pacing.random, pace));
+      rolled = false;
+      previous = char;
+      if (telex && isWordLetter(char)) {
+        let end = index + 1;
+        while (end < chars.length && isWordLetter(chars[end]!)) end++;
+        const word = chars.slice(index, end).join("");
+        const next = chars[end];
+        const closer = next !== undefined && next !== "\n" && next !== "\t" && TYPED.has(next) ? next : null;
+        const keys = telexWordKeys(word);
+        if (closer) keys.push({ key: closer, shift: TYPED.get(closer)!.shift, text: word + closer });
+        await this.#compose(keys, word + (closer ?? ""), pace, closer !== null);
+        index = end - (closer ? 0 : 1);
+        previous = closer ?? chars[end - 1]!;
         continue;
       }
-      if (typed.shift) await this.down("Shift");
+      const typed = TYPED.get(char);
+      if (!typed) {
+        const base = this.#pacing ? baseLetter(char) : null;
+        const keys = base ? (telexKeys(char) ?? [{ key: base.toLowerCase(), shift: base !== base.toLowerCase(), text: char }]) : null;
+        if (keys && keys.every((step) => TYPED.has(step.key))) await this.#compose(keys, char, pace, true);
+        else await this.insertText(char);
+        continue;
+      }
+      if (typed.shift) {
+        await this.#settle();
+        await this.down("Shift");
+        await this.#hold(modifierLeadMs);
+      }
       try {
+        const next = chars[index + 1];
+        const mayRoll = !typed.shift && /^[a-z]$/.test(char) && next !== undefined && next !== char && /^[a-z ,.]$/.test(next);
+        await this.#upFirst(typed.code);
         await this.down(typed.code);
-        await this.up(typed.code);
+        rolled = await this.#release(typed.code, () => this.up(typed.code), mayRoll);
       } finally {
-        if (typed.shift) await this.up("Shift");
+        if (typed.shift) {
+          await this.#hold(modifierLeadMs);
+          await this.up("Shift");
+        }
       }
     }
+    await this.#settle();
+  }
+
+  /**
+   * A composed character or word, key by key as an input method takes it: each key goes down as the input
+   * method's key and changes what is being composed. The last key commits it while still down, as the space
+   * after a word does; a word with nothing typed after it is committed once its last key is up.
+   */
+  async #compose(keys: readonly ComposeKey[], commit: string, pace: number, commitOnLastKey: boolean): Promise<void> {
+    let previous: string | null = null;
+    let rolled = false;
+    for (const [index, step] of keys.entries()) {
+      if (this.#pacing && previous !== null && !rolled) await this.#pacing.sleep(keyGapMs(previous, step.key, this.#pacing.random, pace));
+      rolled = false;
+      previous = step.key;
+      if (step.shift) {
+        await this.#settle();
+        await this.down("Shift");
+        await this.#hold(modifierLeadMs);
+      }
+      const description = keyDescription(TYPED.get(step.key)!.code, this.#modifiers);
+      const up = async () => {
+        this.#lastUp = Date.now();
+        await this.#session.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          modifiers: this.#modifiers,
+          windowsVirtualKeyCode: description.keyCode,
+          code: description.code,
+          key: description.key,
+        });
+      };
+      try {
+        await this.#upFirst(description.code);
+        await this.#session.send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          modifiers: this.#modifiers,
+          windowsVirtualKeyCode: IME_KEY_CODE,
+          code: description.code,
+          // Chrome on macOS names the key that was hit while an input method composes; elsewhere it says "Process".
+          key: this.#mac ? description.key : "Process",
+        });
+        try {
+          // The committing key changes the composition and ends it in one step, so the page sees one update, not two.
+          if (commitOnLastKey && index === keys.length - 1) await this.insertText(commit);
+          else await this.#session.send("Input.imeSetComposition", { text: step.text, selectionStart: step.text.length, selectionEnd: step.text.length });
+        } catch (error) {
+          await up().catch(() => {});
+          throw error;
+        }
+        // The next key of the word may go down before this one is up; a key with Shift, or the same key twice, never overlaps.
+        const next = keys[index + 1];
+        rolled = await this.#release(description.code, up, !step.shift && next !== undefined && !next.shift && next.key !== step.key);
+      } finally {
+        if (step.shift) {
+          await this.#hold(modifierLeadMs);
+          await this.up("Shift");
+        }
+      }
+    }
+    if (!commitOnLastKey) {
+      await this.#settle();
+      await this.#hold(modifierLeadMs);
+      await this.insertText(commit);
+    }
+    await this.#settle();
   }
 
   async insertText(text: string): Promise<void> {
@@ -485,6 +666,7 @@ export class Keyboard {
 
   /** Lets go of every key still held, so the next person or action starts clean. */
   async releaseAll(): Promise<void> {
+    await this.#settle().catch(() => {});
     for (const code of this.#pressed) {
       const name = Object.keys(US_KEYBOARD).find((candidate) => US_KEYBOARD[candidate]?.code === code);
       if (name) await this.up(name).catch(() => {});

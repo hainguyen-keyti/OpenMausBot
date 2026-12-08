@@ -8,6 +8,7 @@ import { evaluate, valueInWorld, type EvaluateOptions } from "./evaluate.ts";
 import { FileChoosers, setInputFiles } from "./files.ts";
 import { FrameTree, type FrameTreeNode } from "./frames.ts";
 import { PageHealth, type HealthReport } from "./health.ts";
+import { HUMAN_PACING, type Pacing } from "./human.ts";
 import { Mouse, type Point } from "./input.ts";
 import { Navigations } from "./navigations.ts";
 import { Keyboard } from "./keyboard.ts";
@@ -35,6 +36,8 @@ export interface PageHost {
   readonly refCounter: RefCounter;
   readonly setup: TargetSetup;
   readonly mac: boolean;
+  /** The bot's mouse and keyboard move, rest and type as a person's do (./human.ts). */
+  readonly humanInput?: boolean;
   bringToFront(page: CdpPage): Promise<void>;
   closePage(page: CdpPage): Promise<void>;
 }
@@ -72,6 +75,7 @@ export class CdpPage implements ActionContext, WaitContext {
   readonly openerId: string | null;
   readonly frames: FrameTree;
   readonly refs: RefTable;
+  readonly pacing: Pacing | null;
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
   readonly dialogs = new Dialogs();
@@ -101,8 +105,9 @@ export class CdpPage implements ActionContext, WaitContext {
     this.#title = info.title;
     this.frames = new FrameTree(session, info.targetId);
     this.refs = new RefTable(host.refCounter);
-    this.keyboard = new Keyboard(session, { mac: host.mac });
-    this.mouse = new Mouse(session, this.keyboard);
+    this.pacing = host.humanInput ? HUMAN_PACING : null;
+    this.keyboard = new Keyboard(session, { mac: host.mac, pacing: this.pacing });
+    this.mouse = new Mouse(session, this.keyboard, { pacing: this.pacing });
     this.health = new PageHealth(() => this.url());
     this.lifecycle = new Lifecycle(session, info.targetId);
     this.navigations = new Navigations(session, this.frames, this.lifecycle);

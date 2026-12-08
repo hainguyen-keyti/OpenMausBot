@@ -1,10 +1,11 @@
 // Where a profile's browser runs. Everything above the CDP connection (tools, control, viewers) is the same on every
 // backend; a backend only decides how that connection is made and what the browser it reaches can do.
+import { humanInputEnabled } from "./cdp/human.ts";
 import { CdpBrowser, type BrowserOptions } from "./cdp/browser.ts";
 import { loopbackPage, openOwnPage } from "./chrome/calibrate.ts";
 import type { Identity } from "./cdp/identity.ts";
 import { webSocketTransport } from "./cdp/transport.ts";
-import { fitPage, pageLimit, type BrowserMode, type HostKind, type ScreenSpec } from "./chrome/flags.ts";
+import { fitPage, freeArea, pageLimit, type BrowserMode, type HostKind, type ScreenSpec } from "./chrome/flags.ts";
 import { ChromeLaunchError, launchChrome, type ChromeProcess, type LaunchOptions } from "./chrome/launch.ts";
 import { clearSingleton, staleSingletonLock, type ProcessRegistry } from "./chrome/processes.ts";
 import { languageList } from "./chrome/wrapper.ts";
@@ -197,8 +198,9 @@ export class LocalBackend implements Backend {
         platform,
         maxPages: 8,
         viewport: headless ? viewport : null,
-        screen: screen ? { width: screen.width, height: screen.height } : null,
+        screen: screen ? freeArea(screen) : null,
         handleAuth: true,
+        humanInput: humanInputEnabled(),
       };
       const browser = await CdpBrowser.connect(chrome.transport, browserOptions);
       if (created && platform === "win32") await takeFirstNavigation(browser).catch(() => undefined);
@@ -266,7 +268,7 @@ export class ConnectedBackend implements Backend {
   async open(request: OpenRequest): Promise<OpenedBrowser> {
     if (request.mode !== "headless") throw new Error("A connected browser already has its own windows.");
     const transport = await this.#connect(await this.#url());
-    const browser = await CdpBrowser.connect(transport, { identity: null, headless: false, permissions: false, downloadDir: null, viewport: null, ownTabsOnly: true });
+    const browser = await CdpBrowser.connect(transport, { identity: null, headless: false, permissions: false, downloadDir: null, viewport: null, ownTabsOnly: true, humanInput: humanInputEnabled() });
     const version = versionOf((await browser.version()).product);
     let closed!: () => void;
     const exited = new Promise<void>((resolve) => { closed = resolve; });

@@ -8,6 +8,7 @@ import type { Dialogs } from "./dialogs.ts";
 import { DriverError, isGone, messageOf } from "./errors.ts";
 import { callOnNode, resolveInWorld, valueInWorld } from "./evaluate.ts";
 import type { FrameTree } from "./frames.ts";
+import { aimInside, between, MEAN_KEY_MS, pointInQuad, type Aim, type Pacing } from "./human.ts";
 import type { MouseButton, Mouse, Point } from "./input.ts";
 import type { Keyboard } from "./keyboard.ts";
 import type { NodeHandle, RefTable } from "./refs.ts";
@@ -28,8 +29,18 @@ export interface ActionContext {
   readonly mouse: Mouse;
   readonly keyboard: Keyboard;
   readonly dialogs: Dialogs;
+  /** Paces the pointer and the keys as a person's hand does; null sends every event at once. */
+  readonly pacing?: Pacing | null;
   bringToFront(): Promise<void>;
 }
+
+/** Typing may take this long at most; a longer text is typed faster to fit a call's time. */
+const TYPING_BUDGET_MS = 60_000;
+
+const CENTER: Aim = { fx: 0, fy: 0 };
+
+/** Where in an element this action lands: its middle, or when paced a point near it, the same one for the whole action. */
+const aimOf = (context: ActionContext): Aim => (context.pacing ? aimInside(context.pacing.random) : CENTER);
 
 const isPoint = (target: Target): target is Point => "x" in target && "y" in target;
 
@@ -131,11 +142,85 @@ async function receivesClick(context: ActionContext, handle: NodeHandle, local: 
   });
 }
 
-/** Scrolled into view, visible, still for a frame, enabled and the top element at its centre; waits until then. */
-async function actionablePoint(context: ActionContext, handle: NodeHandle & { ref?: string }, deadline: number, { hitTest = true, wantEnabled = true } = {}): Promise<Point> {
+const VIEWPORT_SIZE = "[innerWidth, innerHeight]";
+
+/** The nearest scrolling box (not the page itself) that cuts this element off above or below, as its visible band in the frame. */
+const CLIPPING_SCROLLER = `function () {
+  const own = this.getBoundingClientRect();
+  const page = document.scrollingElement;
+  for (let box = this.parentElement; box; box = box.parentElement) {
+    if (box === page || box === document.body || box === document.documentElement) break;
+    if (box.scrollHeight <= box.clientHeight + 1 || !/auto|scroll|overlay/.test(getComputedStyle(box).overflowY)) continue;
+    const outer = box.getBoundingClientRect();
+    const top = outer.top + box.clientTop;
+    const bottom = top + box.clientHeight;
+    if (own.top >= top - 1 && own.bottom <= bottom + 1) continue;
+    const middle = own.top + own.height / 2;
+    if (own.height > box.clientHeight && middle >= top + 8 && middle <= bottom - 8) continue;
+    return { top, bottom, left: outer.left + box.clientLeft, right: outer.left + box.clientLeft + box.clientWidth };
+  }
+  return null;
+}`;
+
+/**
+ * When paced, a target above or below the viewport is brought into it with the wheel, as a hand does,
+ * rather than by a jump no wheel explains. What the wheel cannot reach (another scroller than the one
+ * under the pointer) is left to the jump that follows.
+ */
+async function wheelIntoView(context: ActionContext, handle: NodeHandle): Promise<void> {
+  const pacing = context.pacing;
+  if (!pacing) return;
+  let before: number | null = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const found = await quads(handle).catch(() => []);
+    const size = await valueInWorld<[number, number]>(context.frames, context.frames.mainFrameId, VIEWPORT_SIZE).catch(() => null);
+    if (!found.length || !size) return;
+    const [width, height] = size;
+    const offset = await context.frames.localRootOffset(handle.session).catch(() => null);
+    if (!offset) return;
+    const quad = found.reduce((best, candidate) => (area(candidate) > area(best) ? candidate : best));
+    const ys = [quad[1]!, quad[3]!, quad[5]!, quad[7]!].map((y) => y + offset.y);
+    const middle = center(quad).y + offset.y;
+    // A scrolling box that cuts the target off is wheeled first, with the pointer over it, when the box itself is on screen.
+    const box = await callOnNode<{ top: number; bottom: number; left: number; right: number } | null>(context.frames, handle, CLIPPING_SCROLLER, [], { readOnly: true }).catch(() => null);
+    const boxTop = box ? Math.max(0, box.top + offset.y) : 0;
+    const boxBottom = box ? Math.min(height, box.bottom + offset.y) : height;
+    const inBox = box !== null && boxBottom - boxTop >= 40;
+    // Already on screen, whole or (when taller than the viewport) around its middle: a hand leaves the wheel alone.
+    if (!inBox && ((Math.min(...ys) >= 0 && Math.max(...ys) <= height) || (middle >= height * 0.12 && middle <= height * 0.88))) return;
+    // The last wheel moved nothing: this target is not in the scroller under the pointer.
+    if (before !== null && Math.abs(middle - before) < 2) return;
+    before = middle;
+    const pointer = context.mouse.position;
+    if (inBox && box) {
+      const left = Math.max(0, box.left + offset.x);
+      const right = Math.min(width, box.right + offset.x);
+      if (pointer.x < left + 2 || pointer.x > right - 2 || pointer.y < boxTop + 2 || pointer.y > boxBottom - 2) {
+        await context.mouse.move(Math.round(left + (right - left) * between(pacing.random, 0.3, 0.7)), Math.round(boxTop + (boxBottom - boxTop) * between(pacing.random, 0.3, 0.7)));
+      }
+      await context.mouse.wheel(0, Math.round(middle - (boxTop + (boxBottom - boxTop) * between(pacing.random, 0.35, 0.65))));
+    } else {
+      if (pointer.x < 0 || pointer.y < 0 || pointer.x >= width || pointer.y >= height) {
+        const resting = nearCenter(context, { x: width / 2, y: height / 2 });
+        await context.mouse.move(resting.x, resting.y);
+      }
+      await context.mouse.wheel(0, Math.round(middle - height * between(pacing.random, 0.35, 0.65)));
+    }
+    await pacing.sleep(between(pacing.random, 160, 380));
+    await valueInWorld(context.frames, context.frames.mainFrameId, NEXT_FRAME, { awaitPromise: true }).catch(() => {});
+  }
+}
+
+/** Scrolled into view, visible, still for a frame, enabled and the top element at the aimed point (its centre unless `aim` says otherwise); waits until then. */
+async function actionablePoint(context: ActionContext, handle: NodeHandle & { ref?: string }, deadline: number, { hitTest = true, wantEnabled = true, aim = CENTER }: { hitTest?: boolean; wantEnabled?: boolean; aim?: Aim } = {}): Promise<Point> {
   let problem: DriverError = new DriverError("not-visible", "The element is not visible.");
+  let wheeled = false;
   for (;;) {
     try {
+      if (context.pacing && !wheeled) {
+        wheeled = true;
+        await wheelIntoView(context, handle);
+      }
       await handle.session.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: handle.backendNodeId }).catch((error: unknown) => {
         if (isGone(error)) throw error;
       });
@@ -145,7 +230,7 @@ async function actionablePoint(context: ActionContext, handle: NodeHandle & { re
         const second = await quads(handle);
         if (second.length && sameQuads(first, second)) {
           const quad = second.reduce((best, candidate) => (area(candidate) > area(best) ? candidate : best));
-          const local = center(quad);
+          const local = aim === CENTER ? center(quad) : pointInQuad(quad, aim);
           const offset = await context.frames.localRootOffset(handle.session);
           const point = { x: local.x + offset.x, y: local.y + offset.y };
           if (!hitTest) return point;
@@ -193,7 +278,7 @@ async function inViewport(context: ActionContext, point: Point): Promise<Point> 
 }
 
 /** Where to act: found, shown to people watching, then found again, since the page may have moved meanwhile. */
-async function pointAfterShowing(context: ActionContext, at: Point | (NodeHandle & { ref?: string }), deadline: number, phase: "move" | "click", pointer: PointerReporter | undefined, options: { wantEnabled?: boolean } = {}): Promise<Point> {
+async function pointAfterShowing(context: ActionContext, at: Point | (NodeHandle & { ref?: string }), deadline: number, phase: "move" | "click", pointer: PointerReporter | undefined, options: { wantEnabled?: boolean; aim?: Aim } = {}): Promise<Point> {
   if ("x" in at) {
     await inViewport(context, at);
     await pointer?.(at, phase);
@@ -220,14 +305,14 @@ export interface PointerResult extends Point {
 export async function click(context: ActionContext, target: Target, { button = "left", clickCount = 1, timeoutMs = DEFAULT_ACTION_TIMEOUT_MS, pointer }: ClickOptions = {}): Promise<PointerResult> {
   await context.bringToFront();
   refuseErrorPage(context);
-  const point = await pointAfterShowing(context, isPoint(target) ? target : await element(context, target), Date.now() + timeoutMs, "click", pointer);
+  const point = await pointAfterShowing(context, isPoint(target) ? target : await element(context, target), Date.now() + timeoutMs, "click", pointer, { aim: aimOf(context) });
   const dialog = await untilDialog(context, context.mouse.click(point.x, point.y, { button, clickCount }));
   return { x: point.x, y: point.y, dialog };
 }
 
 export async function hover(context: ActionContext, target: Target, { timeoutMs = DEFAULT_ACTION_TIMEOUT_MS, pointer }: { timeoutMs?: number; pointer?: PointerReporter } = {}): Promise<Point> {
   await context.bringToFront();
-  const point = await pointAfterShowing(context, isPoint(target) ? target : await element(context, target), Date.now() + timeoutMs, "move", pointer, { wantEnabled: false });
+  const point = await pointAfterShowing(context, isPoint(target) ? target : await element(context, target), Date.now() + timeoutMs, "move", pointer, { wantEnabled: false, aim: aimOf(context) });
   await context.mouse.move(point.x, point.y);
   return point;
 }
@@ -257,6 +342,36 @@ const SET_VALUE = `function (value) {
 
 const notEditable = () => new DriverError("not-editable", "The target is not an enabled text field, so no text was typed.");
 
+const CARET_TO_END = `function () {
+  try {
+    if (typeof this.value === "string" && typeof this.setSelectionRange === "function") this.setSelectionRange(this.value.length, this.value.length);
+    else if (this.isContentEditable && this.textContent) {
+      const selection = this.ownerDocument.defaultView.getSelection();
+      selection.selectAllChildren(this);
+      selection.collapseToEnd();
+    }
+  } catch {}
+}`;
+
+/** How long a field may take to be clickable before it is focused without the pointer. */
+const FOCUS_CLICK_TIMEOUT_MS = 1_500;
+
+/**
+ * When paced, a field is focused the way a person does it, by clicking it, so its keys follow a pointer
+ * that went there. The caret is then put after what the field already holds, where a
+ * person adding to it clicks. A field the pointer cannot reach is left to be focused without it.
+ */
+async function clickToFocus(context: ActionContext, handle: NodeHandle & { ref?: string }): Promise<void> {
+  try {
+    const point = await actionablePoint(context, handle, Date.now() + FOCUS_CLICK_TIMEOUT_MS, { aim: aimOf(context) });
+    if (await untilDialog(context, context.mouse.click(point.x, point.y))) return;
+    await callOnNode(context.frames, handle, CARET_TO_END, []);
+    if (context.pacing) await context.pacing.sleep(between(context.pacing.random, 120, 380));
+  } catch (error) {
+    if (isGone(error) || (error instanceof DriverError && (error.code === "stale-ref" || error.code === "not-found"))) throw error;
+  }
+}
+
 async function focusEditable(context: ActionContext, handle: NodeHandle & { ref?: string }): Promise<"text" | "value" | "contenteditable"> {
   let editable: { kind: "text" | "value" | "contenteditable" } | null;
   try {
@@ -266,12 +381,20 @@ async function focusEditable(context: ActionContext, handle: NodeHandle & { ref?
     throw error;
   }
   if (!editable) throw notEditable();
+  if (context.pacing && !(await callOnNode<boolean>(context.frames, handle, FOCUSED, [], { readOnly: true }))) await clickToFocus(context, handle);
   await handle.session.send("DOM.focus", { backendNodeId: handle.backendNodeId });
   if (!(await callOnNode<boolean>(context.frames, handle, FOCUSED, [], { readOnly: true }))) throw notEditable();
   return editable.kind;
 }
 
-/** Clears the field and inserts the text in one input event, as a paste would. */
+const HAS_TEXT = `function () {
+  return typeof this.value === "string" ? this.value.length > 0 : (this.textContent || "").length > 0;
+}`;
+
+/** The longest text a paced fill types key by key. */
+const FILL_TYPED_KEYS = 80;
+
+/** Clears the field and puts the text in. When paced a short text is typed key by key; otherwise it is one input event, as a paste would be. */
 export async function fill(context: ActionContext, target: Exclude<Target, Point>, text: string): Promise<void> {
   await context.bringToFront();
   refuseErrorPage(context);
@@ -282,9 +405,16 @@ export async function fill(context: ActionContext, target: Exclude<Target, Point
     await callOnNode(context.frames, handle, SET_VALUE, [text]);
     return;
   }
-  await context.keyboard.press("ControlOrMeta+A");
-  await context.keyboard.press("Backspace");
-  if (text) await context.keyboard.insertText(text);
+  const paced = context.pacing !== null && context.pacing !== undefined;
+  // A person does not select and delete what is not there.
+  if (!paced || (await callOnNode<boolean>(context.frames, handle, HAS_TEXT, [], { readOnly: true }))) {
+    await context.keyboard.press("ControlOrMeta+A");
+    await context.keyboard.press("Backspace");
+  }
+  if (!text) return;
+  // A short text is typed, as a person fills a field; only a long one arrives at once, as a paste does.
+  if (paced && [...text].length <= FILL_TYPED_KEYS) await context.keyboard.type(text);
+  else await context.keyboard.insertText(text);
 }
 
 const FOCUSED_SOMEWHERE = `(() => {
@@ -302,7 +432,8 @@ export async function type(context: ActionContext, target: Exclude<Target, Point
     throw new DriverError("not-editable", "Nothing is focused to type into. Pass the field's ref, or click it first.");
   }
   const chars = [...text];
-  await context.keyboard.type(chars.slice(0, MAX_TYPED_KEYS).join(""));
+  const typed = Math.min(chars.length, MAX_TYPED_KEYS);
+  await context.keyboard.type(chars.slice(0, MAX_TYPED_KEYS).join(""), { pace: Math.min(1, TYPING_BUDGET_MS / Math.max(1, typed * MEAN_KEY_MS)) });
   if (chars.length > MAX_TYPED_KEYS) await context.keyboard.insertText(chars.slice(MAX_TYPED_KEYS).join(""));
 }
 
@@ -403,8 +534,8 @@ export async function drag(context: ActionContext, from: Target, to: Target, { t
   refuseErrorPage(context);
   const deadline = Date.now() + timeoutMs;
   const source = isPoint(from) ? null : await element(context, from);
-  const start = await pointAfterShowing(context, source ?? (from as Point), deadline, "move", pointer);
-  const end = isPoint(to) ? await inViewport(context, to) : await actionablePoint(context, await element(context, to), deadline, { hitTest: false });
+  const start = await pointAfterShowing(context, source ?? (from as Point), deadline, "move", pointer, { aim: aimOf(context) });
+  const end = isPoint(to) ? await inViewport(context, to) : await actionablePoint(context, await element(context, to), deadline, { hitTest: false, aim: aimOf(context) });
   const sourceFrame = source?.frameId ?? context.frames.mainFrameId;
   const session = context.session;
   const intercepted: { data: Record<string, unknown> | null } = { data: null };
@@ -415,7 +546,9 @@ export async function drag(context: ActionContext, from: Target, to: Target, { t
   try {
     await valueInWorld(context.frames, sourceFrame, DRAG_PROBE, { readOnly: false });
     await context.mouse.move(start.x, start.y);
+    if (context.pacing) await context.pacing.sleep(between(context.pacing.random, 80, 220));
     await context.mouse.down();
+    if (context.pacing) await context.pacing.sleep(between(context.pacing.random, 60, 160));
     // Past Chrome's drag threshold, toward the target.
     const distance = Math.hypot(end.x - start.x, end.y - start.y);
     const lead = distance > 0 ? Math.min(distance, Math.max(DRAG_LEAD_PX, distance / 10)) / distance : 0;
@@ -435,6 +568,7 @@ export async function drag(context: ActionContext, from: Target, to: Target, { t
       return { from: start, to: end, dropped: "html5" };
     }
     await context.mouse.move(end.x, end.y, { steps: 8 });
+    if (context.pacing) await context.pacing.sleep(between(context.pacing.random, 60, 180));
     await context.mouse.up();
     return { from: start, to: end, dropped: "mouse" };
   } finally {
@@ -445,12 +579,19 @@ export async function drag(context: ActionContext, from: Target, to: Target, { t
 
 const VIEWPORT_CENTER = "({ x: innerWidth / 2, y: innerHeight / 2 })";
 
+/** Over the page a hand does not rest on the exact middle: a whole pixel within a tenth of the viewport of it. */
+function nearCenter(context: ActionContext, center: Point): Point {
+  const random = context.pacing?.random;
+  if (!random) return center;
+  return { x: Math.round(center.x * between(random, 0.8, 1.2)), y: Math.round(center.y * between(random, 0.8, 1.2)) };
+}
+
 /** A mouse wheel over the target, or over the middle of the viewport. */
 export async function scroll(context: ActionContext, target: Target | null, deltaX: number, deltaY: number, { timeoutMs = DEFAULT_ACTION_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<Point> {
   await context.bringToFront();
   const point = target === null
-    ? await valueInWorld<Point>(context.frames, context.frames.mainFrameId, VIEWPORT_CENTER)
-    : isPoint(target) ? await inViewport(context, target) : await actionablePoint(context, await element(context, target), Date.now() + timeoutMs, { hitTest: false });
+    ? nearCenter(context, await valueInWorld<Point>(context.frames, context.frames.mainFrameId, VIEWPORT_CENTER))
+    : isPoint(target) ? await inViewport(context, target) : await actionablePoint(context, await element(context, target), Date.now() + timeoutMs, { hitTest: false, aim: aimOf(context) });
   await context.mouse.move(point.x, point.y);
   await context.mouse.wheel(deltaX, deltaY);
   await valueInWorld(context.frames, context.frames.mainFrameId, NEXT_FRAME, { awaitPromise: true }).catch(() => {});
