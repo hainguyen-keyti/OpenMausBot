@@ -13,6 +13,9 @@ import { profileDir } from "../chrome/profile.ts";
 import { ACK_PACE_MS, SETTLE_MS, type ViewerOutput } from "./core.ts";
 import { fillPage, MIN_WINDOW_WIDTH, requestedSize, UNATTACHED_VIEWPORT, viewportFor } from "./viewport.ts";
 
+// Fork: these suites cover upstream's page taller than its screen, which the fork turns off by default (viewport.ts).
+process.env.OMB_BROWSER_TALL_PAGE = "1";
+
 const folders: string[] = [];
 const services: BrowserService[] = [];
 afterEach(async () => { await Promise.all(services.splice(0).map((service) => service.closeAll())); });

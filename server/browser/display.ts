@@ -10,18 +10,26 @@ const run: Run = (file, args, timeoutMs) => new Promise((resolve, reject) => {
   execFile(file, args, { encoding: "utf8", timeout: timeoutMs, windowsHide: true }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
 });
 
-/** NSScreen's frame is in points, the unit of a page's `screen.width`; backingScaleFactor is the device pixel ratio. */
-const MAC_DISPLAY = `ObjC.import("AppKit"); const screen = $.NSScreen.screens.objectAtIndex(0); const size = screen.frame.size; Math.round(size.width) + "x" + Math.round(size.height) + "@" + screen.backingScaleFactor`;
+/** NSScreen's frame is in points, the unit of a page's `screen.width`; backingScaleFactor is the device pixel ratio.
+ *  visibleFrame is what the menu bar and a shown Dock leave, which a real Chrome reports as `screen.availTop` and
+ *  `availHeight`: a screen whose whole height is free is not a Mac's. */
+const MAC_DISPLAY = `ObjC.import("AppKit"); const screen = $.NSScreen.screens.objectAtIndex(0); const frame = screen.frame; const free = screen.visibleFrame; const left = free.origin.x - frame.origin.x; const bottom = free.origin.y - frame.origin.y; Math.round(frame.size.width) + "x" + Math.round(frame.size.height) + "@" + screen.backingScaleFactor + " kept=" + [left, frame.size.height - free.size.height - bottom, frame.size.width - free.size.width - left, bottom].map(Math.round).join(",")`;
 /** WPF reports the primary screen in device-independent pixels; AppliedDPI is the scale the person set, 96 being 1x. */
 const WINDOWS_DISPLAY = "Add-Type -AssemblyName PresentationFramework; $dpi = (Get-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name AppliedDPI -ErrorAction SilentlyContinue).AppliedDPI; if (-not $dpi) { $dpi = 96 }; '{0}x{1}@{2}' -f [System.Windows.SystemParameters]::PrimaryScreenWidth, [System.Windows.SystemParameters]::PrimaryScreenHeight, ($dpi / 96)";
 
-/** "1512x982@2", "1920x1080" (1x) or nothing. */
+/** "1512x982@2", "1920x1080" (1x), "1920x1080@1 kept=0,30,0,0" (left, top, right, bottom the system keeps) or nothing. */
 export function parseDisplay(text: string): ScreenSpec | null {
   const match = /(\d{3,5})x(\d{3,5})(?:@(\d+(?:\.\d+)?))?/u.exec(text);
   if (!match) return null;
   const scale = match[3] === undefined ? 1 : Number(match[3]);
   if (!(scale >= 1 && scale <= 4)) return null;
-  return { width: Number(match[1]), height: Number(match[2]), deviceScaleFactor: Math.round(scale * 100) / 100 };
+  const spec: ScreenSpec = { width: Number(match[1]), height: Number(match[2]), deviceScaleFactor: Math.round(scale * 100) / 100 };
+  const kept = / kept=(\d{1,4}),(\d{1,4}),(\d{1,4}),(\d{1,4})/u.exec(text)?.slice(1).map(Number);
+  // Insets that leave less than half the screen are a misreading, not a menu bar or a Dock.
+  if (kept && kept.some((inset) => inset > 0) && kept[0]! + kept[2]! < spec.width / 2 && kept[1]! + kept[3]! < spec.height / 2) {
+    spec.workArea = { left: kept[0], top: kept[1], right: kept[2], bottom: kept[3] };
+  }
+  return spec;
 }
 
 /** Cinnamon, GNOME and KDE set a HiDPI or fractional scale as Xft.dpi (96 being 1x), not GDK_SCALE; the app's own window

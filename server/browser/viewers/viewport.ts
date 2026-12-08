@@ -44,6 +44,12 @@ export type ViewportSetting =
   | { mode: "fixed"; width: number; height: number };
 
 /**
+ * Fork: upstream lays a tall panel's page out taller than the screen and emulates it, which a page can tell from a real
+ * window (its inner height exceeds its outer height and its screen). That is off unless OMB_BROWSER_TALL_PAGE=1.
+ */
+export const tallPageAllowed = (env: NodeJS.ProcessEnv = process.env) => env.OMB_BROWSER_TALL_PAGE?.trim() === "1";
+
+/**
  * The CSS size `setting` gives the page, `requested` being the panel size of the viewer that asked last, within `limit`,
  * the largest page the screen fits: with nobody watching, the standard size fitted to the screen; a filled panel gets
  * its own shape at a desktop's width, which the viewer scales to fill it, shown smaller by a window held to its screen
@@ -55,7 +61,11 @@ export function viewportFor(setting: ViewportSetting, requested: { width: number
     if (!requested) return standard;
     const page = fillPage(requested);
     const fitted = fitPage(page, limit);
-    return fitted.width >= standard.width ? fitted : page;
+    if (fitted.width >= standard.width || !limit) return fitted;
+    if (tallPageAllowed()) return page;
+    // Fork: a page is never larger than its screen (a window cannot be, and a page can measure both); a panel taller than
+    // the screen allows is shown with bands instead of an emulated page.
+    return { width: Math.min(page.width, limit.width), height: Math.min(page.height, limit.height) };
   }
   const size = setting.mode === "fixed" ? { width: setting.width, height: setting.height } : presetSize(setting);
   if (!limit) return size;

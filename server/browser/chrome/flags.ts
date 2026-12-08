@@ -36,10 +36,17 @@ function windowFrame(platform: NodeJS.Platform): { width: number; height: number
   return platform === "win32" ? { width: 16, height: 151 } : { width: 0, height: HEADLESS_CHROME_HEIGHT };
 }
 
+/** What the menu bar or taskbar leaves of `screen`, in CSS pixels: a real window is no larger. */
+export function freeArea(screen: ScreenSpec): { width: number; height: number } {
+  const kept = screen.workArea ?? {};
+  return { width: screen.width - (kept.left ?? 0) - (kept.right ?? 0), height: screen.height - (kept.top ?? 0) - (kept.bottom ?? 0) };
+}
+
 /** The largest page a headless window can show on `screen`: no real window is larger than its screen. */
 export function pageLimit(screen: ScreenSpec, platform: NodeJS.Platform = process.platform): { width: number; height: number } {
   const frame = windowFrame(platform);
-  return { width: screen.width - frame.width, height: screen.height - frame.height };
+  const free = freeArea(screen);
+  return { width: free.width - frame.width, height: free.height - frame.height };
 }
 
 /** `page`, scaled down to fit `limit` with its shape kept, so a viewer that scales it back up is still filled edge to edge. */
@@ -122,7 +129,10 @@ export function chromeArgs(input: ChromeFlagsInput): string[] {
   }
   // Chrome for Testing 155 keeps a --top-chrome-webui renderer for the omnibox popups and the WebUI reload button, which
   // headless never shows: about 50 MB per browser.
-  if (headless) args.push("--mute-audio", "--disable-features=WebUIOmniboxPopup,WebUIOmniboxAimPopup,WebUIReloadButton");
+  if (headless) {
+    if (input.host !== "desktop") args.push("--mute-audio");
+    args.push("--disable-features=WebUIOmniboxPopup,WebUIOmniboxAimPopup,WebUIReloadButton");
+  }
   if (input.host !== "desktop") args.push("--disk-cache-size=52428800");
   if (input.host === "container" || input.smallShm) args.push("--disable-dev-shm-usage");
   if (input.sandbox === false) args.push("--no-sandbox");

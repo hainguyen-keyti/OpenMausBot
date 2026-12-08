@@ -18,6 +18,13 @@ describe("the display a headless bot browser reports", () => {
     expect(await displayScreen("desktop", { platform: "darwin", env: {}, runCommand: answering("1512x982@2\n") })).toEqual({ width: 1512, height: 982, deviceScaleFactor: 2 });
   });
 
+  it("keeps the Mac's menu bar and Dock out of the area a page is told is free", async () => {
+    expect(await displayScreen("desktop", { platform: "darwin", env: {}, runCommand: answering("1920x1080@1 kept=0,30,0,0\n") })).toEqual({ width: 1920, height: 1080, deviceScaleFactor: 1, workArea: { left: 0, top: 30, right: 0, bottom: 0 } });
+    expect(parseDisplay("1512x982@2 kept=0,38,0,70")).toEqual({ width: 1512, height: 982, deviceScaleFactor: 2, workArea: { left: 0, top: 38, right: 0, bottom: 70 } });
+    expect(parseDisplay("1920x1080@1 kept=0,0,0,0")).toEqual({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+    expect(parseDisplay("1920x1080@1 kept=0,900,0,0")).toEqual({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+  });
+
   it("is Windows' primary screen at the scale the person set", async () => {
     expect(await displayScreen("desktop", { platform: "win32", env: {}, runCommand: answering("1536x864@1.25\r\n") })).toEqual({ width: 1536, height: 864, deviceScaleFactor: 1.25 });
   });

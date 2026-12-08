@@ -18,6 +18,9 @@ import { jpegSize, startService, until, type RealService } from "../testing/real
 import { StreamV2 } from "./stream-v2.ts";
 import { fillPage } from "./viewport.ts";
 
+// Fork: these suites cover upstream's page taller than its screen, which the fork turns off by default (viewport.ts).
+process.env.OMB_BROWSER_TALL_PAGE = "1";
+
 const suite = CHROME ? describe : describe.skip;
 const LOOPBACK = { kind: "loopback", scopes: ["admin", "client"] } as RequestAuth;
 /** CDP modifier bits. */

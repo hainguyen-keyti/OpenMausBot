@@ -26,7 +26,7 @@ describe("Chrome's command line", () => {
   it("gives headless the real display in device pixels, and a window nothing headless-only", () => {
     expect(headless).toContain("--screen-info={3024x1964 devicePixelRatio=2 colorDepth=30}");
     expect(headless).toContain("--headless=new");
-    expect(headless).toContain("--mute-audio");
+    expect(headless).not.toContain("--mute-audio");
     expect(headless.filter((arg) => arg.startsWith("--disable-features="))).toEqual(["--disable-features=WebUIOmniboxPopup,WebUIOmniboxAimPopup,WebUIReloadButton"]);
     const window = chromeArgs({ userDataDir: "/p", mode: "window", host: "desktop", platform: "darwin", userAgent: UA });
     expect(window.some((arg) => /^--(headless|user-agent|screen-info|mute-audio|disable-features)/.test(arg))).toBe(false);

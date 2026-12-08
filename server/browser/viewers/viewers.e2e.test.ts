@@ -14,6 +14,9 @@ import { LiveV1 } from "./live-v1.ts";
 import { v1Differences, v1StepShown } from "./testing/v1-compare.ts";
 import { normalizeV1, runV1Session, startV1Pages } from "./testing/v1-session.ts";
 
+// Fork: these suites cover upstream's page taller than its screen, which the fork turns off by default (viewport.ts).
+process.env.OMB_BROWSER_TALL_PAGE = "1";
+
 const suite = CHROME ? describe : describe.skip;
 
 /** A page that keeps painting, so a screencast keeps sending frames. */
