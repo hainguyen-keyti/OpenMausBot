@@ -120,6 +120,9 @@ export function chromeArgs(input: ChromeFlagsInput): string[] {
   if (headless) args.push(`--screen-info=${screenInfo(input.screen ?? SERVER_SCREEN)}`);
   else if (fillsScreen(input)) args.push("--window-position=0,0", "--start-maximized", "--hide-crash-restore-bubble", "--disable-search-engine-choice-screen");
   else if (input.windowPosition) args.push(`--window-position=${Math.round(input.windowPosition.x)},${Math.round(input.windowPosition.y)}`);
+  // Fork: a window the person's other apps cover still paints, so the panel's screencast keeps showing it (macOS stops
+  // drawing an occluded window otherwise, and the panel waits on "Starting the browser" for a first frame).
+  if (!headless) args.push("--disable-backgrounding-occluded-windows");
   if (input.locale && LOCALE.test(input.locale)) args.push(`--lang=${input.locale}`);
   if (input.egressPort !== undefined && input.egressPort !== null) {
     if (!Number.isInteger(input.egressPort) || input.egressPort < 1 || input.egressPort > 65_535) throw new Error("The browser only goes through OpenMausBot's own local gate.");

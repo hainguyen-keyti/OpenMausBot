@@ -41,7 +41,7 @@ import { LAUNCHER_SECCOMP_FD, browserLanguage, type LauncherBox } from "../brows
 import type { HostKind } from "../browser/chrome/flags.ts";
 import { browserEngineKind, browserPaneWanted, cloudDisplayWanted, type BrowserEngineKind } from "../browser/config.ts";
 import { parseSocks5Proxy } from "../browser/egress/policy.ts";
-import { ChromeEngine, chromeTarget, LiveRouter, profileKey, RuntimeRouter } from "../browser/engines.ts";
+import { CHROME_ENGINE, ChromeEngine, chromeTarget, LiveRouter, profileKey, RuntimeRouter } from "../browser/engines.ts";
 import { ceilingLines, createBrowserCeiling, killChrome, startCeilingLoop, statmBytes } from "../browser/memory-ceiling.ts";
 import { BROWSER_CGROUP_ENV, browserCgroupDir, containInGroup, groupOomKills } from "../browser/memory-cgroup.ts";
 import { browserProcessTree } from "../browser-processes.ts";
@@ -295,7 +295,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       if (!lender) return lentChromeGuidance("not-lent", null);
       return lender.online ? null : lentChromeGuidance("offline", lender);
     },
-    annotate: (spec, result) => passkeyAnnotation(chromeEngine.onPane(spec) ? "pane" : CLOUD_HOME ? "cloud" : DESKTOP_MANAGED ? "desktop" : "server")(spec, result),
+    annotate: (spec, result) => passkeyAnnotation(chromeEngine.onPane(spec) ? "pane" : CLOUD_HOME ? "cloud" : DESKTOP_MANAGED ? (spec.command === CHROME_ENGINE && process.platform === "darwin" ? "mac-window" : "desktop") : "server")(spec, result),
     // A failed call in a session on the browser sandbox: a sandbox no longer there ends the session, so the next call reopens.
     failedCall: async (session) => { if (cloudBrowser?.attached(session)) await cloudBrowser.failed(session); },
     // agent-browser's own error names only the CDP connection; the door knows what went wrong on the way.

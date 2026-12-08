@@ -60,6 +60,9 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
   // once the browser runs, ends the starting state rather than a first picture.
   const pageNotFromFrames = useRef(false);
   pageNotFromFrames.current = desktopView || paneMode;
+  // Fork: the browser shows as a real window on this computer, and the server has listed its tabs since it last started.
+  const windowShown = useRef(false);
+  const tabsSeen = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [connected, setConnected] = useState(false);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
@@ -82,6 +85,8 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
   const [fullscreen, setFullscreen] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [passkeyDismissed, setPasskeyDismissed] = useState("");
+  // Fork: whether this browser can show as a real window on this computer, and whether it does now.
+  const [windowState, setWindowState] = useState<{ available: boolean; shown: boolean }>({ available: false, shown: false });
   const floating = useBrowserPictureInPicture();
   const pageVisible = usePageVisible();
   const panel = useRef<HTMLDivElement>(null);
@@ -209,7 +214,8 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     if (message.type === "tabs") {
       const next = tabsOf(message.tabs);
       setTabs(next);
-      if (pageNotFromFrames.current) setStarting(false);
+      tabsSeen.current = true;
+      if (pageNotFromFrames.current || windowShown.current) setStarting(false);
       const active = next.find((tab) => tab.active);
       if (active) {
         setNav((current) => ({ ...current, url: active.url }));
@@ -232,7 +238,14 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
       if (typeof message.zoom === "number") setZoom(message.zoom);
     } else if (message.type === "inputHalted") {
       setNotReaching(message.halted === true);
+    } else if (message.type === "window") {
+      setWindowState({ available: message.available === true, shown: message.shown === true });
+      // Fork: the switch went through, so a refusal shown before it is stale; a shown window's page may send no frames.
+      setError("");
+      windowShown.current = message.shown === true;
+      if (windowShown.current && tabsSeen.current) setStarting(false);
     } else if (message.type === "starting") {
+      tabsSeen.current = false;
       setStarting(true);
     } else if (message.type === "asleep" || message.type === "awake") {
       if (message.type === "asleep") pageNow.current = null;
@@ -328,6 +341,10 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     setError("");
     if (!clientRef.current?.send({ type: "restart" })) setError(t("browser.panel.notConnected"));
   };
+  const toggleWindow = (shown: boolean) => {
+    setError("");
+    if (!clientRef.current?.send({ type: "window", shown })) setError(t("browser.panel.notConnected"));
+  };
   const wake = () => {
     if (connected && clientRef.current?.send({ type: "wake" })) setAsleep("waking");
     else reconnect();
@@ -404,7 +421,8 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     : "flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-hairline/40 bg-card text-ink"} data-browser-transport={stream ? "stream" : "live"}>
     {(error || (notReaching && connected)) && <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline/30 px-3 py-2 text-[12px] text-danger"><span>{notReaching && connected ? t("browser.input.notReaching") : error}</span>{(!connected || notReaching) && <button className="shrink-0 underline" onClick={reconnect}>{t("browser.panel.reconnect")}</button>}</div>}
     {takeStatus === "stale" && <div role="status" className="shrink-0 border-b border-hairline/30 px-3 py-1.5 text-[12px] text-accent-text">{t("browser.control.stale", { name: bot.name })}</div>}
-    {passkeyWall && passkeyDismissed !== nav.url && <PasskeyNotice wall={passkeyWall} botName={bot.name} onDismiss={() => setPasskeyDismissed(nav.url)} />}
+    {stream && windowState.shown && <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline/30 px-3 py-2 text-[12px] text-ink-secondary"><span>{t("browser.window.shown", { name: bot.name })}</span><button type="button" className="shrink-0 text-accent-text underline" onClick={() => toggleWindow(false)}>{t("browser.window.hide")}</button></div>}
+    {passkeyWall && passkeyDismissed !== nav.url && !windowState.shown && <PasskeyNotice wall={passkeyWall} botName={bot.name} onDismiss={() => setPasskeyDismissed(nav.url)} {...(stream && windowState.available ? { onShowWindow: () => toggleWindow(true) } : {})} />}
     <div ref={pageSize.ref} className="flex min-h-0 flex-1 items-center justify-center bg-inset/40">
     <div ref={pageArea} data-browser-page {...(paneMode ? { "data-native-view-host": "" } : {})} style={pageSize.size ?? undefined} className={`relative flex min-h-0 min-w-0 flex-col overflow-hidden ${pageSize.size ? "" : "size-full"}`}>
       {shown ? (
@@ -494,6 +512,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
         {...(importable ? { onImport: () => setShowImport(true) } : {})}
         onReconnect={reconnect}
         onRestart={restart}
+        {...(stream && windowState.available ? { onWindow: { shown: windowState.shown, toggle: () => toggleWindow(!windowState.shown) } } : {})}
       /></>}
     />
     </div>

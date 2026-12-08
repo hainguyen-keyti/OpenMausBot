@@ -22,6 +22,9 @@ describe("the passkey notice a bot gets", () => {
     expect(passkeyNotice("google", "desktop")).not.toContain("list_shared_computers");
     expect(passkeyNotice("google", "server")).not.toContain("My Cloud");
     expect(passkeyNotice("microsoft", "cloud")).toContain("\"Other ways to sign in\"");
+    // Fork: on the person's Mac, the bot can ask them to show its browser as a window and scan the passkey QR code.
+    expect(passkeyNotice("google", "mac-window")).toContain("Show as a window on this Mac");
+    expect(passkeyNotice("google", "desktop")).not.toContain("Show as a window");
   });
 
   it("is added to an answer that shows a passkey step, and nowhere else", () => {

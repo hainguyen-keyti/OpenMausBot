@@ -23,7 +23,7 @@ function useLentScreen(cloudHome: boolean): string | null {
 }
 
 /** A sign-in stopped at a passkey this browser cannot reach, and the ways that work instead, best first. */
-export function PasskeyNotice({ wall, botName, onDismiss }: { wall: PasskeyWall; botName: string; onDismiss: () => void }) {
+export function PasskeyNotice({ wall, botName, onDismiss, onShowWindow }: { wall: PasskeyWall; botName: string; onDismiss: () => void; /** Fork: where this browser can show as a window on this computer. */ onShowWindow?: () => void }) {
   const cloudHome = useStoreSelector((s) => s.config?.cloudHome === true);
   const dispatch = useStoreDispatch();
   const lent = useLentScreen(cloudHome);
@@ -36,6 +36,10 @@ export function PasskeyNotice({ wall, botName, onDismiss }: { wall: PasskeyWall;
           <p className="font-medium text-ink">{t("browser.passkey.title")}</p>
           <p>{t("browser.passkey.body", { provider })}</p>
           <ol className="mt-1 list-decimal space-y-1 pl-4">
+            {onShowWindow && <li>
+              {t("browser.window.passkeyHint")}{" "}
+              <button type="button" className="text-accent-text underline" onClick={onShowWindow}>{t("browser.window.show")}</button>
+            </li>}
             <li>
               {t(wall === "google" ? "browser.passkey.appsGoogle" : "browser.passkey.appsMicrosoft", { name: botName })}{" "}
               <button type="button" className="text-accent-text underline" onClick={() => dispatch({ type: "togglePlugins", open: true, surface: "apps" })}>{t("browser.passkey.connect")}</button>

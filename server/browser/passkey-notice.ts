@@ -3,7 +3,7 @@ import { attachesToChrome } from "../browser-runtime.ts";
 
 /** Where the bots' browsers run: only My Cloud has a person's lent PC to offer; "pane" is the desktop app's own
  * browser the person also uses, where My Chrome is the way on. */
-export type BrowserPlace = "cloud" | "desktop" | "server" | "pane";
+export type BrowserPlace = "cloud" | "desktop" | "server" | "pane" | "mac-window";
 
 const MY_CHROME = "The person can switch this bot's browser to My Chrome (their own Chrome, from the profile menu in the Browser panel)";
 
@@ -16,6 +16,8 @@ export function passkeyNotice(wall: PasskeyWall, place: BrowserPlace): string {
   const { name, apps, otherWay } = PROVIDER[wall];
   return `Passkey step, from OpenMausBot: this ${name} account wants a passkey or security key, which lives on the person's own phone or computer. This browser has none, so it turns the request down at once and ${name} may say something went wrong: do not retry, wait, or press Continue or Try again. Choose "${otherWay}" on this page (the options can take a moment: take a snapshot to see them), or use the person's own computer's browser. What works, best first: 1) For ${apps}, use connected apps instead of this browser; if ${name} is not connected, call COMPOSIO_MANAGE_CONNECTIONS so the person can connect it. 2) If this browser must be signed in: with a saved login for this account, click "${otherWay}", choose the password and call fill_login; otherwise call request_sign_in and tell them to choose "${otherWay}" on this page, then use their password and a code (authenticator app, text message or backup code).`
     + (place === "cloud" ? " 3) If they lend a PC to My Cloud (list_shared_computers), their own browser on it can use the passkey while they approve it at that PC." : "")
+    // Fork: the person's own Mac can show this browser as a window, where the system's passkey sheet offers a QR code for their phone.
+    + (place === "mac-window" ? ` 3) The person can show this browser as a window on their Mac ("Show as a window on this Mac" in the Browser panel's menu, or on its passkey notice), press Continue on this page there, choose "Use a phone, tablet, or security key" and scan the QR code with their phone: call request_sign_in and tell them exactly that, then wait for them. Do not use this browser while it shows as a window.` : "")
     + (place === "pane" ? ` 3) This is the app's built-in browser, which has no passkeys for the person either. ${MY_CHROME}, where their passkeys work.` : "");
 }
 

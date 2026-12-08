@@ -199,6 +199,11 @@ class StreamSession {
       void this.#restart(service);
       return;
     }
+    // Fork: the person shows this browser as a window on their screen (to scan a passkey's QR code), or hides it again.
+    if (type === "window") {
+      void this.#window(service, (message as { shown?: unknown }).shown === true);
+      return;
+    }
     // The desktop app shows its native view of this browser over the panel, or hides it again.
     if (type === "covered") {
       if (this.viewer) void coverView(this.viewer, (message as { covered?: unknown }).covered === true, this.#heldElsewhere).catch(() => undefined);
@@ -219,6 +224,23 @@ class StreamSession {
       await service.restart(this.request.target.session, this.viewer.options.person);
     } catch {
       this.notice("The browser could not restart. Wait for active work to finish and try again.");
+    } finally {
+      this.#restarting = false;
+    }
+  }
+
+  async #window(service: BrowserService, shown: boolean): Promise<void> {
+    const refused = this.request.restartRefusal();
+    if (refused) {
+      this.notice(refused);
+      return;
+    }
+    if (this.#restarting || !this.viewer || this.closing) return;
+    this.#restarting = true;
+    try {
+      await service.showWindow(this.request.target.session, this.viewer.options.person, shown);
+    } catch (error) {
+      this.notice(error instanceof Error ? error.message : "The browser could not move. Wait for active work to finish and try again.");
     } finally {
       this.#restarting = false;
     }

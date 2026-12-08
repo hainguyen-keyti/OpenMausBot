@@ -161,6 +161,8 @@ export type PreviewStreamInput =
   /** Answers the sign-in prompt `id` of tab `tabId`, as it was shown; without a username and password it cancels it. */
   | { readonly type: "authAnswer"; readonly tabId: string; readonly id: string; readonly username?: string; readonly password?: string }
   | { readonly type: "restart" }
+  /** Fork: show the browser as a real window on this computer's screen, or hide it again. */
+  | { readonly type: "window"; readonly shown: boolean }
   /** Starts the browser again after it closed unused (the server sent `asleep`); `awake` follows once it runs. */
   | { readonly type: "wake" };
 
@@ -290,7 +292,7 @@ export interface PreviewStreamClient {
 /** A viewer that may operate sizes the page while it watches, and may restart or wake it; the person holding the browser
  * hands it back from any of their views; everything else needs control. */
 const allowed = (input: PreviewStreamInput, control: PreviewStreamControl): boolean =>
-  input.type === "takeControl" || input.type === "resize" || input.type === "frameCap" || input.type === "restart" || input.type === "wake" || input.type === "covered"
+  input.type === "takeControl" || input.type === "resize" || input.type === "frameCap" || input.type === "restart" || input.type === "window" || input.type === "wake" || input.type === "covered"
   || (input.type === "releaseControl" && control.owned === true) || control.controller === "you";
 
 const ACK_MESSAGE = JSON.stringify({ type: "ack" });

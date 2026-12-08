@@ -30,7 +30,7 @@ const sameSetting = (a: PreviewViewportSetting, b: PreviewViewportSetting) =>
 const item = "flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left hover:bg-inset disabled:cursor-not-allowed disabled:opacity-40";
 const small = "rounded-md border border-hairline p-1 text-ink-secondary hover:bg-inset hover:text-ink disabled:opacity-40";
 
-export function MoreMenu({ stream, ready, typing, setting, zoom, pip, onViewport, onZoom, onPip, onType, onSecret, onImport, onReconnect, onRestart }: {
+export function MoreMenu({ stream, ready, typing, setting, zoom, pip, onViewport, onZoom, onPip, onType, onSecret, onImport, onReconnect, onRestart, onWindow }: {
   /** Viewport sizes, zoom and picture in picture come with the v2 stream only. */
   stream: boolean;
   /** The person holds the browser, so its page can be sized and zoomed. */
@@ -49,6 +49,8 @@ export function MoreMenu({ stream, ready, typing, setting, zoom, pip, onViewport
   onImport?: () => void;
   onReconnect: () => void;
   onRestart: () => void;
+  /** Fork: only where this browser can show as a window on this computer; `shown` when it does now. */
+  onWindow?: { shown: boolean; toggle: () => void };
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const run = (action: () => void) => () => {
@@ -85,6 +87,7 @@ export function MoreMenu({ stream, ready, typing, setting, zoom, pip, onViewport
         </>)}
         {section(<>
           <button type="button" role="menuitem" className={item} onClick={run(onReconnect)}>{t("browser.panel.reconnectView")}</button>
+          {onWindow ? <button type="button" role="menuitem" className={item} onClick={run(onWindow.toggle)}>{t(onWindow.shown ? "browser.window.hide" : "browser.window.show")}</button> : null}
           <button type="button" role="menuitem" className={item} onClick={run(onRestart)}>{t("browser.panel.restartBrowser")}</button>
         </>)}
       </div>
