@@ -21,7 +21,7 @@ export const LAYER_IMPORT_CEILINGS = Object.freeze({
   "src->companion": 0,
   "server->companion": 9,
   "server->src": 40,
-  "server->electron": 53,
+  "server->electron": 54, // one above upstream: server/fork-egress.ts shares the denylist in electron/fork-egress.mjs
   "src->electron": 178,
 });
 

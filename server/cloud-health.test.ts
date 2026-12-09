@@ -113,6 +113,15 @@ describe("a Cloud home's memory pressure in its health report", () => {
     const room = { waits: 3, waitMs: 360_000, stopped: 1, killed: 2, stallMinutes: 4 };
     expect(world({ room: () => room }).health.report(undefined)).toMatchObject({ room });
   });
+
+  it("carries the numbers of the limit on turns where the home has one, and null where it has none or they can't be read", () => {
+    expect(world().health.report(undefined)).toMatchObject({ turnCap: null });
+    expect(world({ turnCap: () => undefined }).health.report(undefined)).toMatchObject({ turnCap: null });
+    expect(world({ turnCap: () => { throw new Error("no"); } }).health.report(undefined)).toMatchObject({ turnCap: null });
+    const totals = { turns: 9, personWaits: 1, personWaitMs: 4_000, botWaits: 2, botWaitMs: 90_000, botHeld: 1 };
+    const turnCap = { mode: 1 as const, max: 8, source: 0 as const, running: 3, hour: { at: START, peak: 11, ...totals }, last: null, boot: totals };
+    expect(world({ turnCap: () => turnCap }).health.report(undefined)).toMatchObject({ turnCap });
+  });
 });
 
 describe("the doctor in a Cloud home's health report", () => {
@@ -345,8 +354,8 @@ describe("the ledger", () => {
     const room = { waits: 3, waitMs: 360_000, stopped: 1, killed: 2, stallMinutes: 4 };
     const plain = world({ room: () => room, speed: createCloudSpeed({ read: () => null, loop: () => null }) }).health.report(null);
     const report = world({ room: () => ({ ...room, boot: { waits: 7, stopped: 2, killed: 2, stallMinutes: 9 } }),
-      speed: createCloudSpeed({ read: () => null, loop: () => ({ n: 12, worstMs: 11_234 }) }) }).health.report(null);
-    expect(report.speed.loop).toEqual({ n: 12, worstMs: 11_234 });
+      speed: createCloudSpeed({ read: () => null, loop: () => ({ n: 12, boot: 1, worstMs: 11_234 }) }) }).health.report(null);
+    expect(report.speed.loop).toEqual({ n: 12, boot: 1, worstMs: 11_234 });
     expect(report.room).toMatchObject({ boot: { waits: 7, stopped: 2, killed: 2, stallMinutes: 9 } });
     expect(report.turns.boot).toBe(0);
     const added = JSON.stringify(report).length - JSON.stringify(plain).length;

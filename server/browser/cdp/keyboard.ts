@@ -522,20 +522,47 @@ export class Keyboard {
     const typed = key.length === 1 ? TYPED.get(key) : undefined;
     const name = typed?.code ?? key;
     const held: Modifier[] = typed?.shift && !modifiers.length ? ["Shift"] : modifiers;
-    for (const modifier of held) {
-      await this.down(modifier);
-      await this.#hold(modifierLeadMs);
-    }
+    await this.#stroke(name, held, { edit: true });
+  }
+
+  /**
+   * One key with its modifiers held around it. Every attempted keydown gets a release, even when Chrome refuses
+   * part of the chord. True when the key is still held, rolling into the next one (see `#release`).
+   */
+  async #stroke(name: string, modifiers: readonly Modifier[], { edit = false, mayRoll = false }: { edit?: boolean; mayRoll?: boolean } = {}): Promise<boolean> {
+    const held: Modifier[] = [];
+    let rolled = false;
+    let failed = false;
+    let failure: unknown;
     try {
-      await this.down(name, editingCommands(name, this.#modifiers, this.#mac));
-      await this.#hold(keyHoldMs);
-      await this.up(name);
-    } finally {
-      for (const modifier of [...held].reverse()) {
+      for (const modifier of modifiers) {
+        held.push(modifier);
+        await this.down(modifier);
         await this.#hold(modifierLeadMs);
+      }
+      await this.#upFirst(name);
+      try {
+        await this.down(name, edit ? editingCommands(name, this.#modifiers, this.#mac) : []);
+      } catch (error) {
+        await this.up(name).catch(() => {});
+        throw error;
+      }
+      rolled = await this.#release(name, () => this.up(name), mayRoll);
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+    for (const modifier of held.reverse()) {
+      try {
+        if (!failed) await this.#hold(modifierLeadMs);
         await this.up(modifier);
+      } catch (error) {
+        // A failed release must neither skip the remaining keys nor replace the original failure.
+        if (!failed) { failed = true; failure = error; }
       }
     }
+    if (failed) throw failure;
+    return rolled;
   }
 
   /**
@@ -575,23 +602,10 @@ export class Keyboard {
         else await this.insertText(char);
         continue;
       }
-      if (typed.shift) {
-        await this.#settle();
-        await this.down("Shift");
-        await this.#hold(modifierLeadMs);
-      }
-      try {
-        const next = chars[index + 1];
-        const mayRoll = !typed.shift && /^[a-z]$/.test(char) && next !== undefined && next !== char && /^[a-z ,.]$/.test(next);
-        await this.#upFirst(typed.code);
-        await this.down(typed.code);
-        rolled = await this.#release(typed.code, () => this.up(typed.code), mayRoll);
-      } finally {
-        if (typed.shift) {
-          await this.#hold(modifierLeadMs);
-          await this.up("Shift");
-        }
-      }
+      if (typed.shift) await this.#settle();
+      const next = chars[index + 1];
+      const mayRoll = !typed.shift && /^[a-z]$/.test(char) && next !== undefined && next !== char && /^[a-z ,.]$/.test(next);
+      rolled = await this.#stroke(typed.code, typed.shift ? ["Shift"] : [], { mayRoll });
     }
     await this.#settle();
   }
