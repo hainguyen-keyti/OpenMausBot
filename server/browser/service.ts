@@ -80,6 +80,8 @@ export interface BrowserServiceOptions {
   capacityWaitMs?: number;
   /** How long a person's hold lasts without a hand-back; the standard limits when unset. */
   holdLimits?: HoldLimits;
+  /** A person here may show a bot's browser as a real window on this computer (fork: to scan a passkey's QR code). */
+  windowable?: boolean;
   log?: (line: string) => void;
 }
 
@@ -92,7 +94,7 @@ interface Running {
   resized?: boolean;
 }
 
-type Reopened = { kind: "idle" | "restart" | "crash"; pages: string[] } | null;
+type Reopened = { kind: "idle" | "restart" | "crash" | "window"; pages: string[]; shown?: boolean } | null;
 
 export class ProfileState {
   readonly key: string;
@@ -114,6 +116,9 @@ export class ProfileState {
   reopened: Reopened = null;
   /** The next start opens one blank tab rather than the last session's. */
   fresh = false;
+  /** Fork: the person asked to see this browser as a real window on their screen, where Chrome's own passkey sheet (and its
+   * QR code for a phone) can show; it runs headless again when they hide it or it stops. */
+  windowed = false;
 
   constructor(target: BrowserTarget, dataDir: string, hub: (profile: ProfileState) => ViewerHub, takeoverMs: number) {
     this.key = target.key;
@@ -154,6 +159,7 @@ function reopenedNote(reopened: NonNullable<Reopened>, temporary: boolean): stri
   const pages = reopened.pages.length ? ` It reopened your pages: ${reopened.pages.join(", ")}.` : "";
   const refs = " Refs from before are gone: take a snapshot before acting on refs.";
   if (reopened.kind === "restart") return `The browser was restarted; this call ran in the fresh browser, on one blank tab.${refs} Check whether an interrupted action already happened before repeating it.`;
+  if (reopened.kind === "window") return `The person moved your browser ${reopened.shown ? "into a window on their screen" : "back out of sight"} (for a passkey step), so it started again.${pages}${refs}`;
   if (reopened.kind === "crash") return `Your browser stopped unexpectedly, and this call started it again.${pages}${refs}`;
   return `Your browser sat unused and was closed; this call opened it again.${temporary ? " It is a temporary browser, so its sign-ins are gone too." : pages}${refs}`;
 }
@@ -232,7 +238,9 @@ export class BrowserService {
     const backend = this.#options.backend(profile.key);
     let opened: OpenedBrowser;
     try {
-      opened = await backend.open({ key: profile.key, mode: "headless", fresh, viewport: profile.hub.viewport(), downloadDir: profile.downloadDir });
+      const windowed = profile.windowed && this.#windowable(profile);
+      if (!windowed) profile.windowed = false;
+      opened = await backend.open({ key: profile.key, mode: windowed ? "window" : "headless", fresh, viewport: profile.hub.viewport(), downloadDir: profile.downloadDir });
     } catch (error) {
       await Promise.resolve(this.#options.releaseEgress?.(profile.key, { forget: profile.temporary })).catch(() => undefined);
       throw error;
@@ -306,7 +314,7 @@ export class BrowserService {
     profile.run = run;
     profile.lastUsed = Date.now();
     void opened.exited.then(() => this.#exited(profile, run));
-    if (profile.reopened?.kind === "idle" || profile.reopened?.kind === "crash") {
+    if (profile.reopened?.kind === "idle" || profile.reopened?.kind === "crash" || profile.reopened?.kind === "window") {
       profile.reopened = { ...profile.reopened, pages: profile.tabs.list().filter((tab) => tab.page.url() !== "about:blank").map((tab) => `${tab.id} ${tab.page.url()}`) };
     }
     profile.hub.started();
@@ -327,6 +335,9 @@ export class BrowserService {
     profile.run = null;
     profile.tabs.clear();
     this.#lastCookieSnapshot.delete(profile.key);
+    // Fork: a shown window's Chrome ends when the person closes it or quits it; it runs headless from the next call.
+    const windowClosed = profile.windowed;
+    profile.windowed = false;
     if (run.closing) return;
     void Promise.resolve(this.#options.releaseEgress?.(profile.key, { forget: profile.temporary })).catch(() => undefined);
     try {
@@ -334,12 +345,12 @@ export class BrowserService {
     } catch (error) {
       this.#options.log?.(`browser ${profile.key}: could not remove downloads: ${error}`);
     }
-    profile.reopened = { kind: "crash", pages: [] };
+    profile.reopened = { kind: windowClosed ? "window" : "crash", pages: [] };
     profile.control.settle();
     // A hold of a browser that is gone ends with it: the bot is not left paused for nobody, and the person's views show
     // the browser free when it starts again.
     if (profile.control.owner !== null) void profile.hub.handBack();
-    this.#options.log?.(`browser ${profile.key}: Chrome exited unexpectedly; the next call starts it again`);
+    this.#options.log?.(windowClosed ? `browser ${profile.key}: the person closed its window; the next call starts it headless` : `browser ${profile.key}: Chrome exited unexpectedly; the next call starts it again`);
     profile.hub.stopped("crashed");
   }
 
@@ -369,6 +380,8 @@ export class BrowserService {
         if (profile.run === run) profile.run = null;
         profile.tabs.clear();
         if (reopened) profile.reopened = reopened;
+        // Fork: only showWindow keeps a window across its own stop; an idle close or a restart ends it.
+        if (reopened?.kind !== "window") profile.windowed = false;
         if (run || opening || erase) {
           await Promise.resolve(this.#options.releaseEgress?.(profile.key, { forget: erase || profile.temporary })).catch(() => undefined);
         }
@@ -866,6 +879,59 @@ export class BrowserService {
     }
   }
 
+  /** Fork: a bot's own Chrome on this computer, which can show as a window here; not a pane, a display or a connected Chrome. */
+  #windowable(profile: ProfileState): boolean {
+    return this.#options.windowable === true && this.#options.backend(profile.key).kind === "local";
+  }
+
+  /** Fork: whether a person can show this browser as a window here, and whether it shows as one now. */
+  windowState(session: string): { available: boolean; shown: boolean } {
+    const profile = this.#bySession(session);
+    if (!profile) return { available: false, shown: false };
+    return { available: this.#windowable(profile) && !profile.run?.opened.display, shown: profile.windowed && Boolean(profile.run && !profile.run.closing) };
+  }
+
+  /**
+   * Fork: a person shows the bot's browser as a real Chrome window on their screen, or hides it again. Chrome closes and
+   * starts again on the same profile, so its tabs and sign-ins come back; shown, it has no stand-in passkey authenticator,
+   * and a passkey request opens the system's own sheet, whose "phone or tablet" choice shows a QR code to scan.
+   */
+  async showWindow(session: string, owner: string, shown: boolean): Promise<void> {
+    const profile = this.#bySession(session);
+    if (!profile) throw new Error("This browser is not running.");
+    if (shown && !this.#windowable(profile)) throw new Error("This browser cannot show as a window on this computer.");
+    const control = profile.control;
+    if (control.closing || control.releasing || control.agents > 0 || control.humans > 0) throw new Error("The browser is busy. Wait for current work to finish and try again.");
+    if (control.owner !== null && control.owner !== owner) throw new Error("Another person controls this browser.");
+    if (profile.windowed === shown && (!shown || profile.run)) return;
+    // Chrome does not bring back the tabs of a Chrome it was told to close, so the pages open now are opened again after.
+    const addresses = profile.tabs.list().map((tab) => tab.page.url()).filter((url) => /^https?:/u.test(url));
+    profile.windowed = shown;
+    await this.#stop(profile, { kind: "window", pages: [], shown });
+    profile.windowed = shown;
+    // As after a restart, the person's hold ends with the Chrome it was on.
+    if (control.owner === owner) {
+      control.owner = null;
+      control.ready = false;
+      control.changed();
+    }
+    const run = await this.running(profile);
+    await this.#reopenPages(profile, run, addresses);
+    profile.hub.windowChanged();
+  }
+
+  /** Fork: opens the pages a window switch closed, the first in the tab Chrome started with, and tells the bot which. */
+  async #reopenPages(profile: ProfileState, run: Running, addresses: string[]): Promise<void> {
+    if (!addresses.length || run.closing) return;
+    const tabs: Tab[] = [];
+    for (const [index, address] of addresses.entries()) {
+      const tab = index === 0 ? profile.tabs.list()[0] ?? await this.#openTab(profile, "agent") : await this.#openTab(profile, "agent");
+      await tab.page.navigate(address, { timeoutMs: 15_000 }).catch(() => undefined);
+      tabs.push(tab);
+    }
+    if (profile.reopened?.kind === "window") profile.reopened = { ...profile.reopened, pages: tabs.map((tab, index) => `${tab.id} ${addresses[index]}`) };
+  }
+
   #hubHost(profile: ProfileState) {
     return {
       control: profile.control,
@@ -877,7 +943,9 @@ export class BrowserService {
       running: async () => { await this.running(profile); },
       used: () => { profile.lastUsed = Date.now(); },
       pageLimit: () => (profile.run && !profile.run.closing ? profile.run.opened.pageLimit ?? null : null),
-      desktop: () => Boolean(profile.run?.opened.display),
+      // Fork: a shown window is sized by the person, like a display's, so no viewer resizes it.
+      desktop: () => Boolean(profile.run?.opened.display) || profile.windowed,
+      window: () => this.windowState(profile.session),
       take: async (owner: string): Promise<TakeResult> => {
         await this.running(profile);
         const taken = await profile.control.take(owner);

@@ -10,7 +10,7 @@ import type { InstanceConfigMap } from "../contracts.ts";
 import { LimitFailovers } from "../limit-failover.ts";
 import { LimitResetClock, UNNAMED_LIMIT_MS } from "../limit-resets.ts";
 import { parseCodexUsage, parseOpenCodeUsage } from "../plan-usage.ts";
-import { MODEL_HOLD_MS, SIGNED_OUT_RECHECK_MS, SIGNED_OUT_REPEAT_MS, createLimitTakeover, signedOutStop, type LimitTakeoverDeps, type TakeoverEngine } from "./limit-takeover.ts";
+import { MODEL_HOLD_MS, POOL_NEW_ACCOUNTS_PER_HOUR, SIGNED_OUT_RECHECK_MS, SIGNED_OUT_REPEAT_MS, createLimitTakeover, signedOutStop, type LimitTakeoverDeps, type TakeoverEngine } from "./limit-takeover.ts";
 
 const NOW = Date.parse("2026-10-27T10:00:00Z");
 const HOUR = 3_600_000;
@@ -355,6 +355,54 @@ describe("what the person hears", () => {
       { botId: "kai", threadId: "t1", from: on("codex", "gpt-6"), to: on("claude", "claude-opus-5-5"), resetsAt: NOW + HOUR, at: NOW },
       { botId: "kai", threadId: "t2", from: on("codex", "gpt-6"), to: on("claude", "claude-opus-5-5"), resetsAt: null, at: NOW },
     ]);
+  });
+});
+
+describe("the fork's account pool: other sign-ins to the same AI", () => {
+  const ag = (n: number) => engine(n === 1 ? "ag" : `ag-${n}`, "antigravityAgent", ["gemini-3-pro"]);
+  const POOL = [1, 2, 3, 4, 5].map(ag);
+  const at = (n: number) => on(n === 1 ? "ag" : `ag-${n}`, "gemini-3-pro");
+  const pool = (overrides: Partial<LimitTakeoverDeps> = {}) => takeover({
+    engines: () => POOL, chosen: () => [2, 3, 4, 5].map(at), accountPool: () => true, ...overrides,
+  });
+
+  it("leaves them out at a limit while the pool is off, as upstream does", () => {
+    const { instance } = pool({ accountPool: () => false });
+    expect(instance.backups("kai", at(1))).toEqual([]);
+    expect(instance.weighBackups("kai", at(1)).skipped.map((one) => one.why)).toEqual(["same-plan", "same-plan", "same-plan", "same-plan"]);
+  });
+
+  it("takes the first free account in the person's order, passing over those at their own limit", () => {
+    expect(pool().instance.backups("kai", at(1))).toEqual([at(2), at(3), at(4), at(5)]);
+    const limited = new Set(["ag-2", "ag-3"]);
+    expect(pool({ blockedUntil: (id) => (limited.has(id) ? NOW + HOUR : null) }).instance.backups("kai", at(1))).toEqual([at(4), at(5)]);
+  });
+
+  it("starts a new conversation on the account that carries on while the first is held", () => {
+    const { instance } = pool({ blockedUntil: (id) => (id === "ag" ? NOW + 5 * HOUR : null), resetAt: (id) => (id === "ag" ? NOW + 5 * HOUR : null) });
+    expect(instance.takeoverAtStart(KAI, at(1), [2, 3, 4, 5].map(at))).toEqual({ to: at(2), scope: "engine", resetsAt: NOW + 5 * HOUR });
+  });
+
+  it(`brings in at most ${POOL_NEW_ACCOUNTS_PER_HOUR} new accounts per bot an hour, keeps those already in use, and frees up after the hour`, () => {
+    const { instance, now } = pool();
+    instance.moved("kai", "t1", at(1), at(2), NOW + 5 * HOUR);
+    instance.moved("kai", "t1", at(2), at(3), NOW + 5 * HOUR);
+    instance.moved("kai", "t1", at(3), at(4), NOW + 5 * HOUR);
+    const weighed = instance.weighBackups("kai", at(4));
+    expect(weighed.backups, "the accounts this bot already moved to this hour stay usable").toEqual([at(2), at(3)]);
+    expect(weighed.skipped).toContainEqual({ selection: at(5), why: "pool-rate" });
+    expect(instance.backups("rosa", at(4)), "another bot has its own count").toContainEqual(at(5));
+    now.at = NOW + HOUR + 1;
+    expect(instance.backups("kai", at(4))).toContainEqual(at(5));
+  });
+
+  it("does not count a move from a sign-out, or to another AI, against the hourly limit", () => {
+    const { instance } = takeover({ engines: () => [...POOL, CODEX], chosen: () => [...[2, 3, 4, 5].map(at), on("codex", "gpt-6")], accountPool: () => true });
+    instance.moved("kai", "t1", at(1), at(2), undefined, "signed-out");
+    instance.moved("kai", "t1", at(1), at(3), undefined, "signed-out");
+    instance.moved("kai", "t1", at(1), on("codex", "gpt-6"));
+    instance.moved("kai", "t1", at(1), at(4));
+    expect(instance.backups("kai", at(1))).toEqual([at(2), at(3), at(4), at(5), on("codex", "gpt-6")]);
   });
 });
 

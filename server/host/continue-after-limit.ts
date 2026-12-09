@@ -7,6 +7,8 @@ import type { UsageLimitStop } from "../runtime/types.ts";
 
 /** Continue by itself, Settings → AI: off unless true. */
 export const continueAfterLimitEnabled = (cfg: Pick<AppConfig, "features">): boolean => cfg.features?.continueAfterLimit === true;
+/** Fork: another sign-in to the same AI may carry on at a usage limit (the person's account pool). Off unless true. */
+export const accountPoolEnabled = (cfg: Pick<AppConfig, "features">): boolean => cfg.features?.accountPool === true;
 
 /** The engine's own words about a refused turn: which limit (absent when it named none) and when it resets. */
 export interface LimitFlags { limit?: string; limitResetsAt?: number }

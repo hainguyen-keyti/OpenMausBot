@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import { Select } from "../Select";
 import { BackupReasoning } from "../BackupReasoning";
 import { backupNote } from "@/lib/engine-rail";
+import { accountPoolEnabled } from "@/lib/feature-flags";
 import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
 
 export function ModelSection({ bot }: { bot: Bot }) {
@@ -120,7 +121,7 @@ function KeepWarmRow({ bot, workspaceOn, onChange }: { bot: Bot; workspaceOn: bo
 }
 
 export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback: Bot["fallback"]) => void }) {
-  const state = useStoreSelector((s) => ({ instances: s.instances }), sameFields);
+  const state = useStoreSelector((s) => ({ instances: s.instances, pool: accountPoolEnabled(s.config) }), sameFields);
   const chain = bot.fallback ?? [];
   // Backups may share an account with the main AI or each other, never a model.
   const taken = (instanceId: string, model: string, except?: number) =>
@@ -140,7 +141,8 @@ export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback
   const nameOf = (instanceId: string) => state.instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
   const main = state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId);
   const backupLabel = (instance: InstanceInfo) => {
-    const note = backupNote(main, instance);
+    const listed = chain.filter((entry) => entry.instanceId === instance.instanceId).length;
+    const note = [backupNote(main, instance, state.pool), listed ? t("model.fallback.inList", { count: listed }) : undefined].filter(Boolean).join(" · ");
     return note ? `${instance.displayName} · ${note}` : instance.displayName;
   };
   const modelsOf = (entry: NonNullable<Bot["fallback"]>[number], index: number) => {
@@ -165,16 +167,10 @@ export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback
       {chain.length > 0 && (
         <ol className="mt-3 flex flex-col gap-1">
           {chain.map((entry, index) => (
-            <li key={index} className="flex items-center gap-2 rounded-lg bg-inset px-3 py-1.5 text-[13px]">
+            <li key={index} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-inset px-3 py-1.5 text-[13px]">
               <span className="w-4 shrink-0 tabular-nums text-ink-secondary">{index + 1}.</span>
-              <span className="min-w-0 flex-1 truncate text-ink">{nameOf(entry.instanceId)}</span>
-              <Select size="sm" className="max-w-[45%] shrink-0" value={entry.model}
-                aria-label={t("model.fallback.model", { name: nameOf(entry.instanceId) })}
-                onChange={(event) => onChange(chain.map((candidate, at) => at === index ? { instanceId: candidate.instanceId, model: event.target.value } : candidate))}>
-                {modelsOf(entry, index).map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-              </Select>
-              <BackupReasoning instance={state.instances.find((instance) => instance.instanceId === entry.instanceId)} selection={entry}
-                onChange={(next) => onChange(chain.map((candidate, at) => at === index ? next : candidate))} />
+              {/* Fork: the account gets its own line, so a narrow panel cannot squeeze it out next to the model pickers. */}
+              <span data-backup-account className="min-w-0 flex-1 basis-[calc(100%-3rem)] truncate text-ink" title={nameOf(entry.instanceId)}>{nameOf(entry.instanceId)}</span>
               <button
                 type="button"
                 onClick={() => onChange(chain.filter((_, at) => at !== index))}
@@ -183,6 +179,14 @@ export function FallbackChain({ bot, onChange }: { bot: Bot; onChange: (fallback
               >
                 <X size={13} />
               </button>
+              <span className="w-4 shrink-0" aria-hidden="true" />
+              <Select size="sm" className="min-w-0 flex-1" value={entry.model}
+                aria-label={t("model.fallback.model", { name: nameOf(entry.instanceId) })}
+                onChange={(event) => onChange(chain.map((candidate, at) => at === index ? { instanceId: candidate.instanceId, model: event.target.value } : candidate))}>
+                {modelsOf(entry, index).map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+              </Select>
+              <BackupReasoning instance={state.instances.find((instance) => instance.instanceId === entry.instanceId)} selection={entry}
+                onChange={(next) => onChange(chain.map((candidate, at) => at === index ? next : candidate))} />
             </li>
           ))}
         </ol>

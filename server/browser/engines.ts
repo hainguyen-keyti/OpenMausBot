@@ -138,6 +138,8 @@ export class ChromeEngine {
       idleMs: options.idleMs,
       held: options.held,
       egressNotice: options.egressNotice,
+      // Fork: on a person's own Mac a bot's browser can show as a window there, where Chrome's passkey sheet offers a QR code.
+      windowable: options.host === "desktop" && platform === "darwin",
       ...(options.releaseEgress ? { releaseEgress: options.releaseEgress } : {}),
       ...(options.log ? { log: options.log } : {}),
     });

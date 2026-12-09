@@ -31,6 +31,9 @@ describe("Chrome's command line", () => {
     const window = chromeArgs({ userDataDir: "/p", mode: "window", host: "desktop", platform: "darwin", userAgent: UA });
     expect(window.some((arg) => /^--(headless|user-agent|screen-info|mute-audio|disable-features)/.test(arg))).toBe(false);
     expect(window).toContain("--window-size=1280,863");
+    // Fork: a window another app covers keeps painting, so the panel's screencast still gets frames.
+    expect(window).toContain("--disable-backgrounding-occluded-windows");
+    expect(headless).not.toContain("--disable-backgrounding-occluded-windows");
   });
 
   it("declares a 1920x1080 screen on servers and keeps containers off /dev/shm", () => {

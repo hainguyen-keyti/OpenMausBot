@@ -3412,6 +3412,7 @@
   "settings.recovery.required": "Pilih penyedia dan model cadangan untuk mengaktifkan ini.",
   "settings.recovery.charges": "Izin tidak berubah; beberapa peralihan penyedia memerlukan konfirmasi. Menggunakan cadangan dapat menimbulkan biaya dari penyedianya.",
   "settings.continueAfterLimit.group": "Saat batas penggunaan tercapai",
+  "settings.accountPool.group": "Kumpulan akun",
   "settings.continueAfterLimit.title": "Lanjutkan otomatis saat batas direset",
   "settings.continueAfterLimit.desc": "Saat giliran berhenti karena batas penggunaan dan AI memberi tahu kapan batas direset, bot akan melanjutkan dari titik terakhir setelah reset, tanpa perlu menekan tombol. Paket Anda baru digunakan lagi setelah batas direset.",
   "settings.continueAfterLimit.error": "Tidak dapat menyimpan pengaturan ini. Coba lagi.",

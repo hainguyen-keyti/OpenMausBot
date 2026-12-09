@@ -4,6 +4,7 @@ import { ChevronDown, Plus } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { backupNote, configuredModelInstances } from "@/lib/engine-rail";
+import { accountPoolEnabled } from "@/lib/feature-flags";
 import { recoveryCapabilityProblem } from "../../../shared/recovery-compatibility";
 import { t } from "@/lib/i18n";
 import type { Typeahead } from "@/lib/menu-keys";
@@ -44,7 +45,7 @@ function BackupChooser({ bot, current, exclude, onPick, label, title, buttonRef,
   children: ReactNode;
   "data-panel-action"?: string;
 }) {
-  const state = useStoreSelector((s) => ({ instances: s.instances }), sameFields), dispatch = useStoreDispatch(), { refreshInstances, refreshModels } = useStoreActions();
+  const state = useStoreSelector((s) => ({ instances: s.instances, pool: accountPoolEnabled(s.config) }), sameFields), dispatch = useStoreDispatch(), { refreshInstances, refreshModels } = useStoreActions();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -125,7 +126,7 @@ function BackupChooser({ bot, current, exclude, onPick, label, title, buttonRef,
     });
     const main = state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId);
     const groups = built.groups.map((group) => {
-      const note = backupNote(main, group.instance);
+      const note = backupNote(main, group.instance, state.pool);
       return note ? { ...group, note } : group;
     });
     return { ...built, groups, ...(current ? {} : { current: null }) };
@@ -267,7 +268,12 @@ export function BackupAis({ bot, onChange }: { bot: Bot; onChange: (fallback: Ba
                     {instance
                       ? <InstanceProviderMark instance={instance} size={14} subtle />
                       : <span className="size-3.5 shrink-0 rounded-full bg-ink/[0.08]" aria-hidden="true" />}
-                    <span className="min-w-0 flex-1 truncate">{short}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {short}
+                      {/* Fork: name the account when the engine has another sign-in, so the two tell apart. */}
+                      {instance && state.instances.some((other) => other.instanceId !== instance.instanceId && other.driverKind === instance.driverKind)
+                        && <span data-backup-account className="text-ink-secondary"> · {instance.displayName}</span>}
+                    </span>
                     {problem && <span data-backup-incompatible={problem} title={t(problem === "workspace" ? "botPanel.backups.incompatibleWorkspace" : "botPanel.backups.incompatibleTools")} className="shrink-0 text-[11px] text-warning">{t("botPanel.backups.incompatible")}</span>}
                     {!instance && <span className="shrink-0 text-[12px] text-warning">{t("model.simple.unavailable")}</span>}
                     <ChevronDown size={12} strokeWidth={2} aria-hidden="true" className="shrink-0 text-ink-tertiary group-hover:text-ink-secondary" />

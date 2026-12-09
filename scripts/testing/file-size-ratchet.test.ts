@@ -19,6 +19,8 @@ const LINES: Record<string, number> = {
   "server/index.ts": 14915,
   "src/state/store.tsx": 3240,
   "electron/main.mjs": 3114,
+  // Fork: 9 lines over upstream for showing a bot's browser as a window on this Mac (passkey QR).
+  "server/browser/viewers/core.ts": 1009,
   "server/store.ts": 2246,
   "src/components/Sidebar.tsx": 1616,
   "server/drivers/claude.ts": 1793,

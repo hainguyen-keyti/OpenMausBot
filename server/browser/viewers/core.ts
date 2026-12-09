@@ -68,6 +68,8 @@ export type ViewerOutput =
   | { type: "authPrompt"; tabId: string; id: string; origin: string; realm: string }
   | { type: "authPromptClosed"; id: string }
   | { type: "starting" }
+  /** Fork: whether a person can show this browser as a real window on their screen, and whether it shows as one. */
+  | { type: "window"; available: boolean; shown: boolean }
   /** The browser closed unused and the view stays; "awake" when it starts again. */
   | { type: "asleep" | "awake" }
   | { type: "gone"; reason: string };
@@ -115,6 +117,7 @@ export interface HubHost {
   download(id: string): Download | undefined;
   extensions(): InstalledExtension[]; // installed in this browser's profile with a page to open; empty where OMB keeps none
   desktop?(): boolean; // its window fills a display the person sees as it is, so no viewer sizes it
+  window?(): { available: boolean; shown: boolean }; // fork: shown as a real window on the person's screen
 }
 
 const num = (value: unknown, fallback = 0) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
@@ -541,6 +544,7 @@ export class ViewerHub {
       viewer.push({ type: "viewport", ...(this.#shown ?? { ...zoomedLayout(this.viewport(), this.zoom), zoom: this.zoom }), setting: this.setting });
       this.pushTabs(viewer);
       viewer.push(this.statusFor());
+      if (this.host.window) viewer.push({ type: "window", ...this.host.window() });
       await viewer.bind(this.host.active());
       const active = this.host.active();
       if (active) this.navChanged(active);
@@ -715,6 +719,11 @@ export class ViewerHub {
     this.#applied = null;
     this.broadcast({ type: "awake" });
     void this.applyViewport().then(() => this.tabsChanged()).catch(() => undefined);
+  }
+
+  /** Fork: the browser now shows as a window on the person's screen, or no longer does. */
+  windowChanged(): void {
+    if (this.host.window) this.broadcast({ type: "window", ...this.host.window() });
   }
 
   stopped(reason: "closed" | "crashed" | "asleep"): void {

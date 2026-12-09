@@ -1965,6 +1965,7 @@
   "settings.recovery.charges": "İzinler değişmeden kalır; bazı sağlayıcı değişiklikleri onay gerektirir. Yedeği kullanmak sağlayıcısının ek ücretlendirmesine tabi olabilir.",
   "settings.recovery.error": "Otomatik kurtarma kaydedilemedi. Lütfen tekrar deneyin.",
   "settings.continueAfterLimit.group": "Kullanım sınırına ulaşıldığında",
+  "settings.accountPool.group": "Hesap havuzu",
   "settings.continueAfterLimit.title": "Sınır yenilenince kendiliğinden devam et",
   "settings.continueAfterLimit.desc": "Bir tur kullanım sınırında durduğunda ve yapay zekâ sınırın ne zaman yenileneceğini bildirdiğinde, yenilemeden sonra düğmeye basmadan kaldığı yerden devam eder. Sınır yenilenince planınızı yeniden kullanır.",
   "settings.continueAfterLimit.error": "Bu ayar kaydedilemedi. Lütfen yeniden deneyin.",

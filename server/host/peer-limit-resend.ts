@@ -40,7 +40,8 @@ export interface PeerTurn<Opts> {
 }
 
 export interface Claimed<Opts, Outcome> extends PeerTurn<Opts> {
-  scope: Exclude<TakeoverScope, "signed-out">;
+  /** Fork: "signed-out" only with the account pool on (a sign-in Google holds for verification reads as one). */
+  scope: TakeoverScope;
   /** The failed attempt's outcome, reported when the resend cannot run. */
   held?: Outcome;
   turnId?: string;
@@ -57,6 +58,8 @@ export interface PeerLimitResendDeps<Opts, Outcome> {
   hostedModels: ReturnType<typeof hostedModelPolicy>;
   providerConfigs(): InstanceConfigMap;
   quotaSwitchEnabled(): boolean;
+  /** Fork: the account pool switch (features.accountPool). */
+  accountPool?(): boolean;
   policyModelRefusal(instance: { instanceId: string; driverKind: string }): string | undefined;
   checkedTaskModelSwitch(
     current: BotRecord, raw: unknown, updateBotDefault: boolean, resetApprovalToAsk: boolean, requireAvailableModel?: boolean,
@@ -105,7 +108,10 @@ export function createPeerLimitResend<Opts extends PeerTurnOpts<Outcome>, Outcom
     const { opts } = turn;
     if (opts.peerLimitResent || opts.computerSelectionContinuation || opts.goalRunId || opts.automationSource || opts.compactOnly
       || opts.coordination?.resumed || deps.guest(turn.threadId)) return;
-    if (opts.coordination ? !deps.handedOff(opts.coordination.id) : opts.cardContinuation || !(opts.peerAsk ?? turn.userMessage.peerAsk)) return;
+    // Fork: with the account pool on, a bot's own continuation after its teammates answered goes to a backup too, so a
+    // Chief whose sign-in stopped is not left waiting with nobody to take the turn again.
+    if (opts.coordination ? !deps.handedOff(opts.coordination.id)
+      : opts.cardContinuation ? !deps.accountPool?.() : !(opts.peerAsk ?? turn.userMessage.peerAsk)) return;
     running.set(turn.threadId, { ...turn, since: Date.now() });
     unbound.delete(turn.threadId);
   }
@@ -118,7 +124,7 @@ export function createPeerLimitResend<Opts extends PeerTurnOpts<Outcome>, Outcom
     return backups.find(candidate => {
       const target = registry.get(candidate.instanceId);
       return target?.enabled && (candidate.instanceId !== from.instanceId || candidate.model !== from.model)
-        && (candidate.instanceId === from.instanceId ? scope !== "engine" : !instance || limitBackupAllowed(instance, target, deps.providerConfigs()[candidate.instanceId], deps.providerConfigs()[from.instanceId]));
+        && (candidate.instanceId === from.instanceId ? scope !== "engine" && scope !== "signed-out" : !instance || limitBackupAllowed(instance, target, deps.providerConfigs()[candidate.instanceId], deps.providerConfigs()[from.instanceId], deps.accountPool?.() ?? false));
     });
   }
 
@@ -126,8 +132,10 @@ export function createPeerLimitResend<Opts extends PeerTurnOpts<Outcome>, Outcom
   function partlyRanNote(botId: string, threadId: string, scope: Claimed<Opts, Outcome>["scope"]): string {
     const current = store.projectBotForTask(botId, threadId), backup = current && nextBackup(current, scope, false);
     const next = backup ? `Its backup AI, ${registry.get(backup.instanceId)?.displayName ?? backup.instanceId} (${backup.model}), takes its next work.`
+      : scope === "signed-out" ? "It can take new work once its AI is signed in again or a backup AI is set for it."
       : "It can take new work once its limit resets or a backup AI is set for it.";
-    return `The bot hit its AI usage limit partway through this work, after it had already done part of it, so it was not sent again automatically. ${next} Check what it finished and send again only what is left.`;
+    const what = scope === "signed-out" ? "lost its AI sign-in" : "hit its AI usage limit";
+    return `The bot ${what} partway through this work, after it had already done part of it, so it was not sent again automatically. ${next} Check what it finished and send again only what is left.`;
   }
 
   /**
@@ -143,7 +151,10 @@ export function createPeerLimitResend<Opts extends PeerTurnOpts<Outcome>, Outcom
     // Held only where the bot's own turn end resends it or reports the failure (never a room's thread).
     const stop = event.ok || capped || !store.botByThread(event.threadId) || !deps.quotaSwitchEnabled() ? undefined : deps.turnStops.read(event.threadId, event.turnId);
     const scope = stop && turnLimitScope(event, stop.flags, deps.turnStops.failureCause(event));
-    if (!scope || scope === "signed-out") return;
+    // Fork: a sign-out goes to a backup only with the account pool on; otherwise signing in again is the person's step.
+    if (!scope || (scope === "signed-out" && !deps.accountPool?.())) return;
+    // Fork: a continuation after a usage limit waits for the reset (continue-after-limit), as upstream; only a sign-out moves it.
+    if (turn.opts.cardContinuation && scope !== "signed-out") return;
     if (!nothingRan(store.activePath(event.threadId), turn.since, event.turnId, stop?.error)) return partlyRanNote(turn.botId, event.threadId, scope);
     claimed.set(event.threadId, { ...turn, scope, turnId: event.turnId, stopError: stop?.error });
     // The thread settled before the dispatch named this turn: resend now, once its hand-off has held the outcome.

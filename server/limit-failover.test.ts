@@ -41,6 +41,17 @@ describe("limitBackupAllowed", () => {
   });
 });
 
+describe("limitBackupAllowed with the fork's account pool on", () => {
+  it("lets another sign-in of the same subscription engine take over at its limit, Antigravity included", () => {
+    const google = { instanceId: "antigravity", driverKind: "antigravityAgent" };
+    const other = { instanceId: "antigravity-2", driverKind: "antigravityAgent" };
+    expect(limitBackupAllowed(google, other, {}, {}, true)).toBe(true);
+    expect(limitBackupAllowed(claude, { instanceId: "claude-work", driverKind: "claudeAgent" }, {}, {}, true)).toBe(true);
+    expect(limitBackupAllowed(google, google, {}, {}, true), "never the same account").toBe(false);
+    expect(limitBackupAllowed(google, other, {}, {}, false), "off: as upstream").toBe(false);
+  });
+});
+
 it("says in one plain line who took over and when the limit resets", () => {
   expect(failoverLine("Claude", "Codex", undefined)).toBe("Claude hit its limit, so Codex took over.");
   expect(failoverLine("Claude", "Codex", NOW + HOUR)).toMatch(/^Claude hit its limit \(resets .+\), so Codex took over\.$/);

@@ -225,3 +225,59 @@ describe("peer limit resend", () => {
     expect(settle).toHaveBeenCalledWith("gen-1", { ok: false, text: "limit" });
   });
 });
+
+// Fork: the account pool switch also carries a sign-out (a Google account held for verification reads as one) and a
+// bot's own continuation after its teammates answered.
+describe("peer limit resend with the account pool on", () => {
+  const pooled = { accountPool: () => true } as const;
+  const signedOut = { ...pooled, turnStops: { read: () => ({ error: "Verify your account to continue." }), failureCause: () => "Verify your account to continue." } } as never;
+  const card: Opts = { cardContinuation: true };
+
+  it("resends a sign-out to the backup once when nothing ran, and only with the pool on", async () => {
+    const on = fixture([ask, failure], signedOut, "auth_required");
+    on.resend.track({ generation: "gen-1", botId: "helper", threadId: "t1", text: "Check the build", opts: peerOpts, userMessage: ask });
+    on.resend.ended(on.failed, "gen-1", false);
+    expect(on.resend.hold("gen-1", { ok: false, text: "signed out" })).toBe(true);
+    expect(on.resend.resend("t1")).toBe(true);
+    await flush();
+    expect(on.switchTaskModel).toHaveBeenCalledWith("helper", "t1", { instanceId: "codex", model: "gpt" }, false, false, { rewound: true });
+    expect(on.startTurn).toHaveBeenCalledTimes(1);
+
+    const off = fixture([ask, failure], { turnStops: { read: () => ({ error: "Verify your account to continue." }), failureCause: () => "Verify your account to continue." } } as never, "auth_required");
+    off.resend.track({ generation: "gen-1", botId: "helper", threadId: "t1", text: "x", opts: peerOpts, userMessage: ask });
+    off.resend.ended(off.failed, "gen-1", false);
+    expect(off.resend.hold("gen-1", { ok: false, text: "signed out" })).toBe(false);
+  });
+
+  it("never hands a sign-out back to the same sign-in", async () => {
+    const same = fixture([ask, failure], { ...pooled, turnStops: (signedOut as { turnStops: unknown }).turnStops,
+      takeover: () => ({ weighBackups: () => ({ backups: [{ instanceId: "claude", model: "sonnet" }], skipped: [] }), passedOver: () => {}, carriedOn: () => [] }) } as never, "auth_required");
+    same.resend.track({ generation: "gen-1", botId: "helper", threadId: "t1", text: "x", opts: peerOpts, userMessage: ask });
+    same.resend.ended(same.failed, "gen-1", false);
+    same.resend.hold("gen-1", { ok: false, text: "signed out" });
+    expect(same.resend.resend("t1")).toBe(true);
+    await flush();
+    expect(same.startTurn).not.toHaveBeenCalled();
+    expect(same.settle).toHaveBeenCalledWith("gen-1", { ok: false, text: "signed out" });
+  });
+
+  it("moves a bot's continuation after its teammates answered only on a sign-out with the pool on; a usage limit waits for the reset", () => {
+    const signedOutStops = (signedOut as { turnStops: unknown }).turnStops;
+    // A real usage limit with the pool on (the fixture's own stop), and a sign-out with the pool off.
+    for (const [overrides, stopReason, tracked] of [[signedOut, "auth_required", true], [{ turnStops: signedOutStops }, "auth_required", false],
+      [pooled, "error", false]] as const) {
+      const { resend, failed } = fixture([ask, failure], overrides as never, stopReason);
+      resend.track({ generation: "gen-1", botId: "helper", threadId: "t1", text: "x", opts: card, userMessage: { ...ask, peerAsk: undefined } as Message });
+      expect(resend.ended(failed, "gen-1", false)).toBeUndefined();
+      expect(resend.hold("gen-1", { ok: false, text: "stopped" }), `${stopReason} ${tracked}`).toBe(tracked);
+    }
+  });
+
+  it("says plainly when a sign-out came partway through the work", () => {
+    const started = fixture([ask, toolCall, failure], signedOut, "auth_required");
+    started.resend.track({ generation: "gen-1", botId: "helper", threadId: "t1", text: "x", opts: peerOpts, userMessage: ask });
+    const note = started.resend.ended(started.failed, "gen-1", false);
+    expect(note).toContain("lost its AI sign-in partway through this work");
+    expect(note).toContain("Its backup AI, codex (gpt), takes its next work.");
+  });
+});

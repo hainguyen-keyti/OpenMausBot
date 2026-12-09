@@ -415,6 +415,42 @@ describe("a call the browser never answers", () => {
   });
 });
 
+// Fork: a person shows the bot's browser as a real window for a passkey QR code, then hides it again.
+describe("showing a bot's browser as a window", () => {
+  it("reopens it as a window on the same profile and pages, tells the bot, and hides it again", async () => {
+    const { service, call, text, backend } = setup({ windowable: true });
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    expect(service.windowState("bot-a")).toEqual({ available: true, shown: false });
+    await service.showWindow("bot-a", "local-owner", true);
+    expect(backend.opened.at(-1)?.mode).toBe("window");
+    expect(service.windowState("bot-a")).toEqual({ available: true, shown: true });
+    const shown = text(await call("agent_browser_status"));
+    expect(shown).toContain("into a window on their screen");
+    expect(backend.opened.at(-1)?.fresh).toBe(false);
+    expect(shown).toMatch(/It reopened your pages: t\d+ https:\/\/example\.com\/form\./u);
+    await service.showWindow("bot-a", "local-owner", false);
+    expect(backend.opened.at(-1)?.mode).toBe("headless");
+    expect(service.windowState("bot-a")).toEqual({ available: true, shown: false });
+    const hidden = text(await call("agent_browser_status"));
+    expect(hidden).toContain("back out of sight");
+    expect(hidden).toContain("https://example.com/form");
+  });
+
+  it("is not offered where the app does not allow it, and a restart ends the window", async () => {
+    const plain = setup();
+    await plain.call("agent_browser_open", { url: "https://example.com/form" });
+    expect(plain.service.windowState("bot-a")).toEqual({ available: false, shown: false });
+    await expect(plain.service.showWindow("bot-a", "local-owner", true)).rejects.toThrow(/cannot show as a window/);
+    const { service, call, backend } = setup({ windowable: true });
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    await service.showWindow("bot-a", "local-owner", true);
+    await call("restart_browser");
+    await call("agent_browser_status");
+    expect(backend.opened.at(-1)?.mode).toBe("headless");
+    expect(service.windowState("bot-a").shown).toBe(false);
+  });
+});
+
 describe("browsers on one computer", () => {
   it("closes an unused browser, and its bot hears why on its next call", async () => {
     const { service, call, text, backend } = setup();

@@ -40,7 +40,7 @@ import {
   validateAntigravityRuntime,
   verifyAntigravityBrowserHelper,
 } from "./antigravity-acp.ts";
-import { antigravityHarnessFailure, antigravityLimitFacts, watchAntigravityPromptOutcome } from "./antigravity-turn-outcome.ts";
+import { antigravityAccountVerification, antigravityHarnessFailure, antigravityLimitFacts, watchAntigravityPromptOutcome } from "./antigravity-turn-outcome.ts";
 import { splitAntigravityThinking } from "./antigravity-models.ts";
 import { AntigravityAuthController } from "./antigravity-auth.ts";
 import { AntigravityCliLogin, type LoginProcesses } from "./antigravity-native-login.ts";
@@ -179,6 +179,10 @@ function nativeDiscoveryError(instanceId: string, error: unknown): unknown {
   return error instanceof Error && /timed out/iu.test(error.message) ? new AcpDiscoveryTimeoutError(error.message) : error;
 }
 
+/** A refused session, or (fork) an account Google holds for verification: both need the person before it serves again. */
+export const antigravityClassifyError = (error: unknown) =>
+  antigravityCliRefusedSession(error) || antigravityAccountVerification(error) ? "invalid_credentials" as const : undefined;
+
 const support: AcpSupport = {
   driverKind: "antigravityAgent",
   // Named for what people look for: Google moved personal Gemini subscriptions (free, AI Pro, AI Ultra) from Gemini CLI to Antigravity on 2026-06-18.
@@ -275,7 +279,7 @@ const support: AcpSupport = {
   authFailure: "fail",
   // The native CLI answers `authenticate` by opening a browser on its own machine, so only `acp --login` signs it in.
   skipsAuthenticate: (instanceId) => launched.get(instanceId)?.nativeCli === true,
-  classifyError: (error) => antigravityCliRefusedSession(error) ? "invalid_credentials" : undefined,
+  classifyError: antigravityClassifyError,
   // With a stored token Google no longer honours, agy_acp_server 1.4.3 prints its sign-in link and waits on
   // `authenticate`.
   signInRequest: {

@@ -19,11 +19,13 @@ type Engine = { instanceId: string; driverKind: string };
 
 /** Whether `to` may take over a turn `from`'s usage limit refused. Never the same engine, and never another sign-in to
  * the same subscription engine: rotating accounts to get past a provider's usage limit breaks its terms and can get the
- * accounts closed. Another engine, or a pay-per-use key on either side of the same one, is fine. */
+ * accounts closed. Another engine, or a pay-per-use key on either side of the same one, is fine. `accountPool` (fork:
+ * the person's "account pool" switch, features.accountPool) lets another sign-in take over too, at the person's own risk. */
 export function limitBackupAllowed(from: Engine, to: Engine, toConfig?: Pick<InstanceConfig, "environment" | "access">,
-  fromConfig?: Pick<InstanceConfig, "environment" | "access">): boolean {
+  fromConfig?: Pick<InstanceConfig, "environment" | "access">, accountPool = false): boolean {
   if (to.instanceId === from.instanceId) return false;
   if (!otherSignInOfSameSubscription(from, to)) return true;
+  if (accountPool) return true;
   return !ACCOUNT_ONLY_DRIVERS.has(to.driverKind) && (billsEachUse(toConfig) || billsEachUse(fromConfig));
 }
 

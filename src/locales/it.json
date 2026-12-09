@@ -3322,6 +3322,7 @@
   "settings.recovery.charges": "I permessi restano invariati; alcuni cambi di provider richiedono conferma. Usare il modello di riserva può comportare addebiti dal suo provider.",
   "settings.recovery.error": "Impossibile salvare il recupero automatico. Riprova.",
   "settings.continueAfterLimit.group": "Quando si raggiunge un limite di utilizzo",
+  "settings.accountPool.group": "Gruppo di account",
   "settings.continueAfterLimit.title": "Continua automaticamente quando il limite si azzera",
   "settings.continueAfterLimit.desc": "Quando un turno si ferma per un limite di utilizzo e l'AI indica quando si azzera, riprende da dove si era fermato dopo l'azzeramento, senza premere alcun pulsante. Usa di nuovo il tuo piano quando il limite si azzera.",
   "settings.continueAfterLimit.error": "Impossibile salvare questa impostazione. Riprova.",

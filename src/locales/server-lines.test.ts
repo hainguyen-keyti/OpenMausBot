@@ -447,6 +447,8 @@ const PENDING: Readonly<Record<string, ReadonlyArray<readonly [file: string, sni
   ],
   "computers and the browser": [
     ["server/browser/viewers/stream-v2.ts", "The browser could not restart. Wait for active work to finish and try"],
+    // Fork: the passkey window toggle's fallback when showing or hiding the browser window fails.
+    ["server/browser/viewers/stream-v2.ts", "The browser could not move. Wait for active work to finish and try"],
     ["server/computer-wait.ts", "…  is running  …"],
     ["server/computer-wait.ts", "…  is using it"],
     ["server/computer-wait.ts", "—  …  in queue"],
