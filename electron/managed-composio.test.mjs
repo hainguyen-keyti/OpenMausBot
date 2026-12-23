@@ -37,12 +37,13 @@ describe("managed Composio desktop registration", () => {
     expect(DEFAULT_MANAGED_COMPOSIO_BROKER_URL).toBe("");
   });
 
-  it("takes a token from the service's earlier workers.dev address as the same service's, and no other", () => {
+  // Fork: no default service, so upstream's earlier workers.dev address is a service of its own, never this one.
+  it("has no default service, and takes a token only from the address that issued it", () => {
     const earlier = "https://openmausbot-composio.milindsoni201.workers.dev";
-    expect(sameManagedComposioBroker(earlier, DEFAULT_MANAGED_COMPOSIO_BROKER_URL)).toBe(true);
-    expect(sameManagedComposioBroker(`${DEFAULT_MANAGED_COMPOSIO_BROKER_URL}/`, earlier)).toBe(true);
+    expect(DEFAULT_MANAGED_COMPOSIO_BROKER_URL).toBe("");
+    expect(sameManagedComposioBroker(earlier, earlier)).toBe(true);
+    expect(sameManagedComposioBroker(earlier, "https://mcp.mausbot.com")).toBe(false);
     expect(sameManagedComposioBroker("https://broker.example/", "https://broker.example")).toBe(true);
-    expect(sameManagedComposioBroker("https://other.example", DEFAULT_MANAGED_COMPOSIO_BROKER_URL)).toBe(false);
     expect(sameManagedComposioBroker(earlier, "https://broker.example")).toBe(false);
     expect(sameManagedComposioBroker("", DEFAULT_MANAGED_COMPOSIO_BROKER_URL)).toBe(false);
   });
