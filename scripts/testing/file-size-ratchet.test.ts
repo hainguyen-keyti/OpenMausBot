@@ -16,34 +16,36 @@ const HARD_CAP = 2000;
 const LISTED_FROM = 1000;
 
 const LINES: Record<string, number> = {
-  "server/index.ts": 14915,
-  "src/state/store.tsx": 3240,
-  "electron/main.mjs": 3114,
+  // Fork: the egress guard import and the account pool switch (server/fork-egress.ts, features.accountPool).
+  "server/index.ts": 14419,
+  "src/state/store.tsx": 3202,
+  // Fork: the egress block, and the passkey browser window (electron/fork-egress.mjs).
+  "electron/main.mjs": 3005,
+  "electron/home-window.node-test.mjs": 1013,
   // Fork: 9 lines over upstream for showing a bot's browser as a window on this Mac (passkey QR).
   "server/browser/viewers/core.ts": 1009,
-  "server/store.ts": 2246,
-  "src/components/Sidebar.tsx": 1616,
-  "server/drivers/claude.ts": 1793,
-  "server/drivers/acp/core.ts": 1514,
-  "server/drivers/codex.ts": 1570,
-  "server/routines.ts": 1531,
-  "src/components/ComputerPanel.tsx": 1771,
-  "src/components/RoutineCalendarPage.tsx": 1455,
-  "server/config.ts": 1191,
-  "src/components/ChatView.tsx": 1178,
-  "server/routine-requests.ts": 1467,
-  "src/components/LocalComputerSection.tsx": 1433,
+  "server/store.ts": 2227,
+  "src/components/Sidebar.tsx": 1601,
+  "server/drivers/claude.ts": 1776,
+  "server/drivers/acp/core.ts": 1512,
+  "server/drivers/codex.ts": 1552,
+  "server/routines.ts": 1521,
+  "src/components/ComputerPanel.tsx": 1763,
+  "src/components/RoutineCalendarPage.tsx": 1445,
+  "server/config.ts": 1190,
+  "src/components/ChatView.tsx": 1010,
+  "server/routine-requests.ts": 1441,
+  "src/components/LocalComputerSection.tsx": 1310,
   "src/components/CursorAvatar.tsx": 1047,
   "server/skills.ts": 1336,
   "server/vps-computer.ts": 1280,
   "scripts/mcp-server.ts": 1295,
-  "server/boat.ts": 1242,
-  "server/container-computer.ts": 1148,
+  "server/boat.ts": 1198,
+  "server/container-computer.ts": 1139,
   "src/components/PhoneSetupFlow.tsx": 1085,
   "server/cli.ts": 1052,
   "server/meetings/meetbot.ts": 1047,
   "packages/phone-protocol/src/wire.ts": 1002, // The driver wire contract: one shared file keeps every request and reply shape together.
-  "src/components/ChatMarkdown.tsx": 1017,
   "electron/data-dir-lease.node-test.mjs": 846, // the data-folder lease's own tests: many platform cases (Windows probes in data-dir-lease-windows.node-test.mjs)
 };
 

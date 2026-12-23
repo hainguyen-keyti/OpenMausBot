@@ -2,6 +2,17 @@ const TOKEN = /^[0-9a-f]{64}$/;
 
 /** Empty in this fork's build: it registers with no upstream connected-apps service (DECISIONS 2026-11-10). */
 export const DEFAULT_MANAGED_COMPOSIO_BROKER_URL = "";
+/** None in this fork: there is no upstream service whose earlier addresses count as this one. */
+const EARLIER_MANAGED_COMPOSIO_BROKER_URLS = [];
+
+/** Security: a token goes only to the service that issued it; the service's own addresses are one service. */
+export function sameManagedComposioBroker(issuedBy, current) {
+  const issued = normalizeManagedComposioBrokerUrl(issuedBy);
+  const now = normalizeManagedComposioBrokerUrl(current);
+  if (!issued || !now) return false;
+  const service = (url) => (EARLIER_MANAGED_COMPOSIO_BROKER_URLS.includes(url) ? DEFAULT_MANAGED_COMPOSIO_BROKER_URL : url);
+  return service(issued) === service(now);
+}
 
 /** OMB_COMPOSIO_BROKER=off: nothing reaches the managed service, whatever else is set. */
 export function managedComposioBrokerOff(environment = process.env) {
@@ -73,7 +84,7 @@ export async function ensureManagedComposioCredentials({
   if (TOKEN.test(credentials.composioBrokerToken ?? "")) {
     try {
       const check = await fetchImpl(`${url}/v1/me`, {
-        headers: { authorization: `Bearer ${credentials.composioBrokerToken}` },
+        headers: { authorization: `Bearer ${credentials.composioBrokerToken}`, connection: "close" },
         redirect: "error",
         signal: timeoutSignal(existingCredentialTimeoutMs),
       });
@@ -89,7 +100,7 @@ export async function ensureManagedComposioCredentials({
   try {
     const response = await fetchImpl(`${url}/v1/installations`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", connection: "close" },
       body: "{}",
       redirect: "error",
       signal: timeoutSignal(registrationTimeoutMs),

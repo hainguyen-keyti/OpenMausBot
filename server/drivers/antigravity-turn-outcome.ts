@@ -30,9 +30,12 @@ import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { antigravityAllowanceLabel, antigravityQuotaFamily } from "../../shared/antigravity-quota.ts";
 import { AcpReportedFailure } from "./acp/failure-words.ts";
-import { engineFailure } from "./engine-errors.ts";
+import { engineFailure, limitQuietMs } from "./engine-errors.ts";
 import { ANTIGRAVITY_APP_DATA_DIR } from "./antigravity-profile-paths.ts";
+
+export { antigravityAllowanceLabel, antigravityQuotaFamily };
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
@@ -53,6 +56,7 @@ const INVALID_THINKING_SIGNATURE = /\bmessages\.\d+\.content\.\d+(?:\.thinking\.
 // Google cannot decode a file the model read into its history as a media part (a cut-off PDF, say). The part stays in
 // the native history, so every later prompt to that session fails the same way.
 const UNDECODABLE_MEDIA = /\bfile or media data is empty, corrupted, or malformed\b/i;
+const SUMMARY_MEDIA_OVERFLOW = /\bcontext summarization: resolving message\[\d+\] media: mediaresolve: request inline media budget exceeded\b/;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
 const RESET_DELAY = /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
 // google.rpc.RetryInfo, which plain rate limits carry instead of a quota reset.
@@ -147,13 +151,6 @@ function resetAtFrom(text: string, now: number): number | undefined {
   return within(after) ? after : undefined;
 }
 
-/** Which of the account's separately metered allowances a model draws on: Gemini's own, a separately metered Gemini
- * family, or the one every other model shares. */
-export function antigravityQuotaFamily(model: string): string {
-  if (!/^gemini-/iu.test(model)) return "shared";
-  return /(?:^|-)argon(?:-|$)/iu.test(model) ? "gemini-argon" : /(?:^|-)carbon(?:-|$)/iu.test(model) ? "gemini-carbon" : "gemini";
-}
-
 /** A quota belongs to one allowance, not the account: it holds the models that draw on the same one as `model`, and
  * leaves the account's other models running. */
 export function antigravityLimitFacts(model: string | undefined, known: Iterable<string>): { limit: "model"; limitModels?: string[] } {
@@ -162,10 +159,14 @@ export function antigravityLimitFacts(model: string | undefined, known: Iterable
   return { limit: "model", limitModels: [...new Set([model, ...[...known].filter((id) => antigravityQuotaFamily(id) === family)])] };
 }
 
-function usageLimit(provider: string, text: string, now: number, timeZone?: string): AcpReportedFailure {
+function usageLimit(provider: string, text: string, now: number, timeZone?: string, model?: string, exhausted = false): AcpReportedFailure {
   const resetsAt = resetAtFrom(text, now);
-  const failure = engineFailure(provider, "", { kind: "usage_limit", status: null, resetsAt, timeZone })!;
-  return new AcpReportedFailure({ ...failure, ...(resetsAt === undefined ? {} : { limitResetsAt: resetsAt }) }, true);
+  const allowance = antigravityAllowanceLabel(model);
+  // A 429 whose wait is shorter than an engine retries on its own is a per-minute rate limit, not an exhausted
+  // quota: an account with tokens left must not be told its usage limit is used up.
+  const limit = exhausted || QUOTA_EXHAUSTED.test(text) || resetsAt === undefined || resetsAt - now > limitQuietMs();
+  const failure = engineFailure(provider, "", { kind: limit ? "usage_limit" : "rate_limit", status: null, resetsAt, timeZone, ...(allowance ? { allowance } : {}) })!;
+  return new AcpReportedFailure({ ...failure, ...(resetsAt === undefined ? {} : { limitResetsAt: resetsAt }) }, limit);
 }
 
 const VALIDATION_REQUIRED = /\bVALIDATION_REQUIRED\b/u;
@@ -186,6 +187,10 @@ function restarting(failure: AcpReportedFailure, broken = false): AcpReportedFai
   return Object.assign(failure, { acpSessionFailure: true }, broken ? { acpSessionBroken: true } : {});
 }
 
+function hasBrokenMediaHistory(text: string): boolean {
+  return UNDECODABLE_MEDIA.test(text) || SUMMARY_MEDIA_OVERFLOW.test(text);
+}
+
 /** The saved native history can no longer be sent: the next turn starts a fresh session instead of resuming it. */
 function brokenSession(provider: string): AcpReportedFailure {
   return restarting(new AcpReportedFailure({ message: `${provider}'s saved conversation can no longer be sent to the model. The next message starts a fresh ${provider} session with this conversation's context.` }, false), true);
@@ -198,17 +203,18 @@ export function antigravityTurnFailure(
   step: LastStep | undefined,
   now: number,
   timeZone?: string,
+  model?: string,
 ): AcpReportedFailure | undefined {
   const errorText = step?.type === ERROR_STEP_TYPE ? new TextDecoder().decode(step.payload ?? new Uint8Array()) : undefined;
   // The agent maps only the SDK's QUOTA_EXHAUSTED stop reason to `refusal`.
   if (errorText === undefined && stopReason !== "refusal") return undefined;
   const text = errorText ?? "";
   const apiError = API_ERROR.exec(text) ?? statusError(text);
-  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) return restarting(usageLimit(provider, text, now, timeZone));
-  if (INVALID_THINKING_SIGNATURE.test(text) || UNDECODABLE_MEDIA.test(text)) return brokenSession(provider);
+  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) return restarting(usageLimit(provider, text, now, timeZone, model, true));
+  if (INVALID_THINKING_SIGNATURE.test(text) || hasBrokenMediaHistory(text)) return brokenSession(provider);
   if (apiError === null) return restarting(new AcpReportedFailure(engineFailure(provider, "", { kind: "refused", status: null })!, false));
   const [, httpStatus, message, status] = apiError;
-  if (httpStatus === "429" || status === "RESOURCE_EXHAUSTED") return restarting(usageLimit(provider, text, now, timeZone));
+  if (httpStatus === "429" || status === "RESOURCE_EXHAUSTED") return restarting(usageLimit(provider, text, now, timeZone, model));
   const http = Number(httpStatus);
   // Fork: Google holding the account until a person verifies it (403 VALIDATION_REQUIRED) stops every turn on that
   // sign-in, as a sign-out does, so another sign-in in the bot's backups carries on (antigravityAccountVerification).
@@ -222,11 +228,11 @@ export function antigravityTurnFailure(
 
 /** The usage limit or broken session a harness failure line on stderr reports, when it reports one; undefined for any
  * other failure. */
-export function antigravityHarnessFailure(provider: string, line: string, now: number = Date.now()): AcpReportedFailure | undefined {
+export function antigravityHarnessFailure(provider: string, line: string, now: number = Date.now(), model?: string): AcpReportedFailure | undefined {
   const apiError = API_ERROR.exec(line) ?? statusError(line);
   const exhausted = QUOTA_EXHAUSTED.test(line) || apiError?.[1] === "429" || apiError?.[3] === "RESOURCE_EXHAUSTED";
-  if (exhausted) return usageLimit(provider, line, now);
-  return UNDECODABLE_MEDIA.test(line) ? brokenSession(provider) : undefined;
+  if (exhausted) return usageLimit(provider, line, now, undefined, model);
+  return hasBrokenMediaHistory(line) ? brokenSession(provider) : undefined;
 }
 
 /**
@@ -240,9 +246,10 @@ export async function watchAntigravityPromptOutcome(
   profileDirectory: string,
   sessionId: string,
   now: () => number = Date.now,
+  model?: string,
 ): Promise<AntigravityPromptCheck> {
   const stopReasonOf = (result: unknown) => (result as { stopReason?: unknown } | null)?.stopReason;
-  const typedOnly: AntigravityPromptCheck = async (result) => antigravityTurnFailure(provider, stopReasonOf(result), undefined, now());
+  const typedOnly: AntigravityPromptCheck = async (result) => antigravityTurnFailure(provider, stopReasonOf(result), undefined, now(), undefined, model);
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...CONVERSATION_SEGMENTS, `${sessionId}.db`];
   const before = await (async () => {
@@ -281,7 +288,7 @@ export async function watchAntigravityPromptOutcome(
         step = undefined;
       }
     }
-    const failure = antigravityTurnFailure(provider, stopReasonOf(result), step, now());
+    const failure = antigravityTurnFailure(provider, stopReasonOf(result), step, now(), undefined, model);
     if (failure === undefined || !antigravityAccountVerification(failure)) return failure;
     const url = await antigravityValidationUrl(before.root);
     return url === undefined ? failure : withValidationUrl(failure, url);
