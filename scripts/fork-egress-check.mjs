@@ -14,7 +14,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const READY_LINE = "openmausbot server on ";
 
 // Path-scoped entries of the plan's denylist (google favicons, milind-soni GitHub paths) are matched by host:
-// a CONNECT tunnel shows only host:port, so this check is stricter than the runtime block.
+// a CONNECT tunnel shows only host:port, so this check is stricter than the runtime block. Logos and raw GitHub
+// content (team templates, announcements, the stable channel) only come down and are allowed since 2026-12-25.
 const DENIED = [
   { rule: "*.posthog.com", match: (h) => h === "posthog.com" || h.endsWith(".posthog.com") },
   { rule: "*.openmausbot.com", match: (h) => h === "openmausbot.com" || h.endsWith(".openmausbot.com") },
@@ -24,15 +25,12 @@ const DENIED = [
   { rule: "*.mausbot.page", match: (h) => h === "mausbot.page" || h.endsWith(".mausbot.page") },
   { rule: "*.milindsoni201.workers.dev", match: (h) => h === "milindsoni201.workers.dev" || h.endsWith(".milindsoni201.workers.dev") },
   { rule: "omb-cloud-staging.fly.dev", match: (h) => h === "omb-cloud-staging.fly.dev" },
-  { rule: "logos.composio.dev", match: (h) => h === "logos.composio.dev" },
   // Sent by the Claude Code CLI the server spawns, which only DISABLE_TELEMETRY can stop.
   { rule: "Claude CLI Datadog metrics", match: (h) => h === "http-intake.logs.us5.datadoghq.com" },
   { rule: "Claude CLI Datadog errors", match: (h) => h === "browser-intake-us5-datadoghq.com" },
   { rule: "www.google.com (s2/favicons)", match: (h) => h === "www.google.com" },
   { rule: "google.com (s2/favicons)", match: (h) => h === "google.com" },
   { rule: "github.com (milind-soni)", match: (h) => h === "github.com" },
-  { rule: "codeload.github.com (milind-soni)", match: (h) => h === "codeload.github.com" },
-  { rule: "raw.githubusercontent.com (milind-soni)", match: (h) => h === "raw.githubusercontent.com" },
   { rule: "api.github.com (milind-soni)", match: (h) => h === "api.github.com" },
 ];
 

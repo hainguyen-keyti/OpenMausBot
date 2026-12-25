@@ -474,7 +474,8 @@ it("a packaged build started with updates off never checks, downloads or offers 
   expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
   expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
   expect(autoUpdater.listenerCount("update-available")).toBe(0);
-  expect(handlers.get("update:get-state")(local.event)).toMatchObject({ status: "idle" });
+  // The page then asks the server whether a newer release exists (server/update-check.ts).
+  expect(handlers.get("update:get-state")(local.event)).toMatchObject({ status: "idle", off: true });
 });
 
 it("releases a stalled download's wake lock after an hour and releases a fresh one on quit", async () => {

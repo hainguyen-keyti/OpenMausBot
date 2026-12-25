@@ -33,6 +33,8 @@ let quiet = null;
 let launch = null;
 let prefs = null;
 let quitInstalls = false;
+/** Fork: started with `updates: false`, so the page asks the server whether a newer release exists instead. */
+let updatesOff = false;
 const stateListeners = new Set();
 /** The person's switch in Settings → Updates. Off: nothing is checked, downloaded or installed until they ask. */
 const automatic = () => prefs?.autoUpdates() !== false;
@@ -146,6 +148,7 @@ function view() {
     automatic: automatic(),
     ...(quiet && automatic() && state.status === "downloaded" ? { installsByItself: quiet.promises(state.version) } : {}),
     ...(launch?.updated ? { updated: launch.updated } : {}),
+    ...(updatesOff ? { off: true } : {}),
   };
 }
 
@@ -307,6 +310,7 @@ function releaseBuild() {
  * `updates: false` keeps a packaged build idle too: this fork's build has no update feed of its own yet. */
 export function startUpdater(signals = null, given = null, { updates = true } = {}) {
   prefs = given;
+  updatesOff = !updates;
   if (!releaseBuild() || !updates) {
     updaterCoordinator = null;
     setState({ status: "idle" });

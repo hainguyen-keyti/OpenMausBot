@@ -1,5 +1,6 @@
-// The upstream services this fork's build never contacts on its own (DECISIONS 2026-11-10). The single source of the
-// denylist: the server's fetch guard imports it too. A redirect followed by Node's fetch is not re-checked here.
+// The upstream services this fork's build never contacts on its own (DECISIONS 2026-11-10, narrowed 2026-12-25 to what
+// carries the person's data). The single source of the denylist: the server's fetch guard imports it too. A redirect
+// followed by Node's fetch is not re-checked here.
 
 /** `suffix` blocks a domain and every subdomain; `host` one exact host; `path` narrows it to a path prefix (lowercase). */
 export const DENYLIST = Object.freeze([
@@ -11,13 +12,22 @@ export const DENYLIST = Object.freeze([
   { suffix: "mausbot.page" },
   { suffix: "milindsoni201.workers.dev" },
   { host: "omb-cloud-staging.fly.dev" },
-  { host: "logos.composio.dev" },
+  // Each icon request names a site the bot visited.
   { host: "www.google.com", path: "/s2/favicons" },
   { host: "google.com", path: "/s2/favicons" },
-  { host: "github.com", path: "/milind-soni/" },
-  { host: "codeload.github.com", path: "/milind-soni/" },
-  { host: "raw.githubusercontent.com", path: "/milind-soni/" },
-  { host: "api.github.com", path: "/repos/milind-soni/" },
+  // The app's own update payload: this build is replaced by hand, never by upstream's release.
+  { host: "github.com", path: "/milind-soni/openmausbot/releases/download/" },
+  { host: "api.github.com", path: "/repos/milind-soni/openmausbot/releases/assets/" },
+]);
+
+/**
+ * Upstream pages that only send content down, opened on purpose (docs, pricing): the person's data never goes there. Read
+ * before the denylist, so the openmausbot.com rule above keeps covering accounts, relays, Cloud and @devs reports.
+ */
+export const ALLOWLIST = Object.freeze([
+  { host: "openmausbot.com" },
+  { host: "www.openmausbot.com" },
+  { host: "docs.openmausbot.com" },
 ]);
 
 const WEB_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
@@ -35,10 +45,11 @@ export function isBlockedUrl(url) {
   if (!WEB_PROTOCOLS.has(target.protocol)) return false;
   const host = target.hostname.replace(/\.$/, "");
   const path = normalizedPath(target.pathname);
-  return DENYLIST.some((rule) => {
+  const matches = (rule) => {
     if (rule.suffix) return host === rule.suffix || host.endsWith(`.${rule.suffix}`);
     return host === rule.host && (!rule.path || path.startsWith(rule.path));
-  });
+  };
+  return !ALLOWLIST.some(matches) && DENYLIST.some(matches);
 }
 
 function requestUrl(input) {

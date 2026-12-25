@@ -708,6 +708,8 @@ export interface UpdaterState {
   installsByItself?: boolean;
   /** the version the app updated itself to while the person was away, until they have seen it said */
   updated?: string;
+  /** fork: this build never updates itself; the server's check says whether a newer release exists */
+  off?: boolean;
   /** false once the person turned automatic updates off: nothing is checked, downloaded or installed until they ask */
   automatic?: boolean;
 }

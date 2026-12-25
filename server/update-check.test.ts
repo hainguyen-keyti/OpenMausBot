@@ -220,12 +220,16 @@ describe("server update check", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("does not look anything up for a desktop or hosted server", async () => {
+  it("does not look anything up for a hosted server", async () => {
     const fetch = vi.fn();
-    for (const install of ["desktop", "managed"] as const) {
-      expect(await createUpdateChecker({ current: "0.1.92", install, fetch })()).toEqual({ current: "0.1.92", install, available: false });
-    }
+    expect(await createUpdateChecker({ current: "0.1.92", install: "managed", fetch })()).toEqual({ current: "0.1.92", install: "managed", available: false });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("tells this fork's desktop app of a newer release with no command, since its own updater is off", async () => {
+    const fetch = vi.fn(async () => release("v0.1.93"));
+    expect(await createUpdateChecker({ current: "0.1.92", install: "desktop", channel: "newest", fetch })()).toMatchObject({ install: "desktop", available: true, latest: "0.1.93" });
+    expect(await createUpdateChecker({ current: "0.1.92", install: "desktop", channel: "newest", fetch })()).not.toHaveProperty("command");
   });
 
   it("fails clearly when GitHub cannot be reached, and tries again next time", async () => {

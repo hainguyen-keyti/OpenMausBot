@@ -60,6 +60,12 @@ describe("self-hosted update row", () => {
     expect(serverUpdateRow("up-to-date", check({ install: "managed" })).label).toBe("Kept up to date for you");
   });
 
+  it("names a newer release to this fork's desktop app, whose own updater is off, with no command", () => {
+    const row = serverUpdateRow("available", check({ install: "desktop", available: true, latest: "0.1.218" }));
+    expect(row.label).toContain("0.1.218");
+    expect(row.subtitle).toBeUndefined();
+  });
+
   it("reports a failed check plainly", () => {
     expect(serverUpdateRow("error", null)).toEqual({ label: "Couldn't check for updates. Try again." });
   });

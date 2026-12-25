@@ -186,7 +186,7 @@ export function useUpdateItem(): UpdateEntry | null {
     return () => clearTimeout(timer);
   }, [upToDate]);
 
-  if (!updater || !state) return null;
+  if (!updater || !state || state.off) return null;
 
   const phase = updatePhase(state, upToDate);
   const label = updateLabel(phase, state);
@@ -526,7 +526,9 @@ export function useSessionState(): SessionState | null {
  * happens, else the server's own check. */
 export function useUpdateEntry(cloudHome: boolean): UpdateEntry | null {
   const desktopUpdate = useUpdateItem();
-  const serverUpdate = useServerUpdateItem(!window.ogb?.updater);
+  // Fork: with this app's updater off, the server's check says whether a newer release exists.
+  const updaterOff = useUpdaterState()?.off === true;
+  const serverUpdate = useServerUpdateItem(!window.ogb?.updater || updaterOff);
   const openComputer = window.ogb?.rail?.openComputer;
   const elsewhere = !desktopUpdate && !pageIsThisComputer() && Boolean(window.ogb) && cloudHome && openComputer;
   if (desktopUpdate) return desktopUpdate;

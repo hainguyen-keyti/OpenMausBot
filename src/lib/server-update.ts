@@ -40,7 +40,7 @@ export function serverUpdateRow(
 ): { label: string; subtitle?: string } {
   if (phase === "checking") return { label: t("sidebar.update.checking") };
   if (phase === "error") return { label: t("sidebar.update.checkFailed") };
-  if (check?.install === "desktop") return { label: t("sidebar.update.howDesktop") };
+  if (check?.install === "desktop" && phase !== "available") return { label: t("sidebar.update.howDesktop") };
   if (check?.install === "managed") return { label: t("sidebar.update.managed") };
   if (phase === "available" && check?.latest) {
     const how = otherServer
